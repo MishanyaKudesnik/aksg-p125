@@ -3,7 +3,8 @@ set -eu
 cd "$(dirname "$0")"
 
 data_dir="$PWD/.local/postgres"
-socket_dir="$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || printf '/tmp/')aksg-p125-next-$(id -u)"
+checkout_key=$(printf '%s' "$PWD" | cksum)
+socket_dir="$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || printf '/tmp/')aksg-p125-$(id -u)-${checkout_key%% *}"
 export PGHOST="$socket_dir" PGPORT=55438
 export PORT=3101 HOST=127.0.0.1
 umask 077
