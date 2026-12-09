@@ -5,10 +5,13 @@
   "description": "АКСГ — контрольно-сетевой график строительства ж/д инфраструктуры (проект P125 «Центр управления»)",
   "scripts": {
     "dev": "node dev-server.js",
-    "test": "node --test"
+    "test": "node --test",
+    "test:unit": "node --test import.test.js http.test.js"
   },
   "dependencies": {
     "pg": "8.13.1"
   },
-  "engines": { "node": ">=22" }
+  "engines": {
+    "node": ">=22"
+  }
 }

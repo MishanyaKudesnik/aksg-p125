@@ -33,8 +33,11 @@ async function call(p,who,opts={}){
 
 before(async()=>{
   const e=env();
-  base=(e.DATABASE_URL||process.env.DATABASE_URL||'').replace(/\/[^/]*$/,'/'+DBNAME);
-  assert.ok(base,'нужен DATABASE_URL в .env.local');
+  const connection=e.DATABASE_URL||process.env.DATABASE_URL;
+  assert.ok(connection,'нужен DATABASE_URL в .env.local');
+  const url=new URL(connection);
+  url.pathname='/'+DBNAME;
+  base=url.toString();
   await run('createdb',[DBNAME]);
   srv=spawn(process.execPath,[path.join(__dirname,'dev-server.js')],
     {env:{...process.env,PORT:String(PORT),DATABASE_URL:base},stdio:'ignore'});
@@ -639,4 +642,44 @@ test('профиль: руководитель смотрит, но не мен�
   assert.equal((await call('/api/profile','boss2',{method:'POST',
     body:JSON.stringify({profile:[{pk:'1',ground:1,design:2}]})})).status,403);
   assert.equal((await fetch(BASE+'/api/profile')).status,401,'без входа нельзя');
+});
+
+test('данные графика заказчика переживают сохранение: деньги, ресурсы, место в смете',async()=>{
+  const s=(await call('/api/state','insp')).body;
+  const w=s.works[0];
+  Object.assign(w,{
+    unit:'м3',volume:2570,fact:600,
+    cost:4.687,costDone:1.1,costRest:3.588759,costPlan:3.588759,
+    stage:'1 Этап строительства',chapter:'Глава 2. Основные объекты строительства',
+    contractor:'Бригада А',duration:'21 дн.',needsWindow:true,
+    periods:[{from:'2025-04-01',to:'2025-04-10',volume:570,plan:null,people:6,machines:2}],
+    steps:[{name:'Устройство фундамента',unit:'м3',volume:73.91,duration:'1 дн.',periods:[]}]
+  });
+  assert.equal((await call('/api/state','insp',{method:'PUT',body:JSON.stringify(s)})).status,200);
+  const back=(await call('/api/state','insp')).body.works.find(x=>x.id===w.id);
+  assert.equal(back.unit,'м3');
+  assert.equal(back.volume,2570);
+  assert.equal(back.fact,600);
+  assert.ok(Math.abs(back.cost-4.687)<1e-6,'договорная стоимость на месте');
+  assert.ok(Math.abs(back.costRest-3.588759)<1e-6,'остаток в деньгах на месте');
+  assert.equal(back.chapter,'Глава 2. Основные объекты строительства');
+  assert.equal(back.contractor,'Бригада А');
+  assert.equal(back.duration,'21 дн.');
+  assert.equal(back.needsWindow,true);
+  assert.equal(back.periods.length,1);
+  assert.equal(back.periods[0].people,6,'люди по декаде сохранились');
+  assert.equal(back.periods[0].machines,2,'техника по декаде сохранилась');
+  assert.equal(back.steps[0].name,'Устройство фундамента','состав работы сохранился');
+});
+
+test('работа без денег и ресурсов сохраняется как раньше, без пустых строк в числах',async()=>{
+  const s=(await call('/api/state','insp')).body;
+  const w=s.works[1];
+  Object.assign(w,{unit:'',volume:'',fact:undefined,cost:null,periods:undefined,steps:undefined});
+  assert.equal((await call('/api/state','insp',{method:'PUT',body:JSON.stringify(s)})).status,200);
+  const back=(await call('/api/state','insp')).body.works.find(x=>x.id===w.id);
+  assert.equal(back.volume,null);
+  assert.equal(back.cost,null);
+  assert.deepEqual(back.periods,[]);
+  assert.deepEqual(back.steps,[]);
 });

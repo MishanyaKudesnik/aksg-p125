@@ -18,7 +18,7 @@ const ls={get(k,d){try{const v=localStorage.getItem(k);return v?JSON.parse(v):d}
           set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}},
           del(k){try{localStorage.removeItem(k)}catch(e){}}};
 
-let S={sections:[],works:[],evidence:[],pending:[]},ME=null,REV=0,ROLES={},NOW=0,SCH={forecast:{},cycles:[]};
+let S={sections:[],works:[],evidence:[],pending:[],sourceSchedule:null},ME=null,REV=0,ROLES={},NOW=0,SCH={forecast:{},cycles:[]};
 
 /* вложения (фото, акты, схемы) живут в устройстве, пока не уйдут на сервер */
 const IDB=(()=>{
@@ -168,7 +168,8 @@ async function push(force){
         const srv=d.state;
         for(const w of srv.works){const my=S.works.find(x=>x.id===w.id);
           if(my&&mine.has(w.id))Object.assign(w,{progress:my.progress,status:my.status,note:my.note,updatedAt:my.updatedAt})}
-        S={sections:srv.sections,works:srv.works,evidence:srv.evidence,pending:srv.pending||[]};REV=srv.rev;
+        S={sections:srv.sections,works:srv.works,evidence:srv.evidence,pending:srv.pending||[],
+          profile:srv.profile||[],sourceSchedule:srv.sourceSchedule||null};REV=srv.rev;
         cacheLocal();render();
         pushing=false;return push(true);
       }
@@ -202,7 +203,8 @@ async function pull(){
       for(const w of d.works){const my=S.works.find(x=>x.id===w.id);
         if(my&&pending.has(w.id))Object.assign(w,{progress:my.progress,status:my.status,note:my.note,updatedAt:my.updatedAt})}
     }
-    S={sections:d.sections,works:d.works,evidence:d.evidence,profile:d.profile||[],pending:d.pending||[]};REV=d.rev;
+    S={sections:d.sections,works:d.works,evidence:d.evidence,profile:d.profile||[],pending:d.pending||[],
+      sourceSchedule:d.sourceSchedule||null};REV=d.rev;
     cacheLocal();pullStorage();return true;
   }catch(e){return false}
 }
@@ -366,7 +368,11 @@ function start(){
     await fetch('/api/auth',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action:'logout'})}).catch(()=>{});
     ls.del(K.state);ls.del(K.queue);location.reload();
   };
-  addEventListener('hashchange',()=>{tab=location.hash.slice(1)||'dash';render()});
+  addEventListener('hashchange',()=>{
+    const previous=tab;
+    tab=location.hash.slice(1)||'dash';render();
+    if(['report','report-simple'].some(report=>report===previous||report===tab))window.scrollTo(0,0);
+  });
   addEventListener('online',()=>{stamp();pull().then(()=>{render();push(true)})});
   addEventListener('offline',stamp);
   addEventListener('beforeunload',e=>{if(pending.size){e.preventDefault();e.returnValue=''}});
@@ -377,7 +383,7 @@ function start(){
 
   const cached=ls.get(K.state,null);
   if(cached){S={sections:cached.sections||[],works:cached.works||[],evidence:cached.evidence||[],
-    profile:cached.profile||[]};REV=cached.rev||0}
+    profile:cached.profile||[],sourceSchedule:cached.sourceSchedule||null};REV=cached.rev||0}
   render();
   pull().then(ok=>{if(ok)render();stamp();if(pending.size)push(true)});
 }
@@ -400,11 +406,12 @@ function animateNumbers(root){
   }
 }
 function render(){
-  const cfg=tab==='report'?{t:'Отчёт на дату'}:tab==='report-simple'?{t:'Отчёт простым языком'}:(TABS[tab]||TABS.dash);
+  const isReport=tab==='report'||tab==='report-simple';
+  const cfg=tab==='report'?{t:'Технический отчёт'}:tab==='report-simple'?{t:'Отчёт простым языком'}:(TABS[tab]||TABS.dash);
   if(TABS[tab])ls.set(K.tab,tab);
   $('#title').textContent=cfg.t;
   document.title=cfg.t+' · АКСГ';
-  $$('#navlist a').forEach(a=>a.dataset.k===tab?a.setAttribute('aria-current','page'):a.removeAttribute('aria-current'));
+  $$('#navlist a').forEach(a=>a.dataset.k===(isReport?'dash':tab)?a.setAttribute('aria-current','page'):a.removeAttribute('aria-current'));
   const act=$('#act');
   const showAct=cfg.act&&!RO();
   act.textContent=cfg.act||'';act.classList.toggle('hide',!showAct);
@@ -425,6 +432,11 @@ const calc=w=>{
   return{...a,blockerWorks:a.blockers.map(id=>S.works.find(v=>v.id===id)).filter(Boolean)};
 };
 const LVL={ok:'В норме',warn:'Риск',bad:'Отклонение'};
+/* «план на апрель», но «в конце апреля»: именительный и родительный берём списком,
+   toLocaleDateString склонять не умеет */
+const MONTHS_RU=['январь','февраль','март','апрель','май','июнь','июль','август','сентябрь','октябрь','ноябрь','декабрь'];
+const MONTHS_RU_GEN=['января','февраля','марта','апреля','мая','июня','июля','августа','сентября','октября','ноября','декабря'];
+const MONTHNAME=(t,gen)=>(gen?MONTHS_RU_GEN:MONTHS_RU)[new Date(t).getUTCMonth()];
 const pendingFor=id=>(S.pending||[]).filter(p=>p.work===id);
 /* подтверждено / ждёт подтверждения / не подтверждено — единая метка на работе */
 function proofState(w){
@@ -433,7 +445,8 @@ function proofState(w){
   return w.progress>0?['не подтверждено','bad']:null;
 }
 const chip=(t,c)=>`<span class="chip c-${c}">${esc(t)}</span>`;
-const mark=(w,c)=>w.status==='done'?chip('Выполнена','ok'):chip(LVL[c.level],c.level);
+const mark=(w,c)=>w.status==='done'?chip('Выполнена','ok')
+  :!w.planStart&&!w.planEnd?chip('Срок не задан','idle'):chip(LVL[c.level],c.level);
 const secName=id=>(S.sections.find(s=>s.id===id)||{}).name||id;
 /* рядом с пикетажем название участка не должно повторять его же в скобках:
    «Участок 1 (ПК 0 – ПК 120), ПК 0+00 – ПК 120+00» читается тяжело */
@@ -469,8 +482,9 @@ function plainFacts(){
   const noProof=rows.filter(r=>r.c.noProof);
   const pend=(S.pending||[]).length;
   const total=rows.length?Math.round(rows.reduce((s,r)=>s+r.w.progress,0)/rows.length):0;
-  const planEnd=rows.length?Math.max(...rows.map(r=>E.planEndTs(r.w))):0;
-  const realEnd=rows.length?Math.max(...rows.map(r=>eta(r.w))):0;
+  const dated=rows.filter(r=>Number.isFinite(E.planEndTs(r.w)));
+  const planEnd=dated.length?Math.max(...dated.map(r=>E.planEndTs(r.w))):0;
+  const realEnd=dated.length?Math.max(...dated.map(r=>eta(r.w))):0;
   const slip=planEnd&&realEnd?Math.round((realEnd-planEnd)/E.DAY):0;
   const last=S.works.flatMap(w=>(w.history||[]).map(h=>h.d)).sort().slice(-1)[0];
   return{rows,done,going,idle,late,risk,noProof,pend,total,planEnd,realEnd,slip,last,
@@ -478,6 +492,16 @@ function plainFacts(){
 }
 function plainLines(f){
   const L=[];
+  /* руководителю деньги важнее процентов: договор, месяц, что уйдёт в КС-2 */
+  const M=E.monthMoney(S.works,{now:NOW,evidence:S.evidence});
+  if(M.works){
+    const month=MONTHNAME(NOW);
+    /* это сумма работ графика: непредвиденные затраты в строки работ не входят */
+    L.push(`В графике работ на ${E.money(M.contract)}, освоено ${E.money(M.done)}, остаток ${E.money(M.rest)}.`);
+    if(M.plan>0)L.push(`План на ${month} — ${E.money(M.plan)}. `+
+      (M.factObserved?`Оценка по записям факта — ${E.money(M.fact)}.`:'В хронологии пока нет записей факта за месяц.'));
+    if(M.noProofCost>0)L.push(`На ${E.money(M.noProofCost)} работ с внесённым фактом пока нет подтверждений за месяц.`);
+  }
   L.push(`Работы выполнены на ${f.total} %. Всего в графике ${plural(f.rows.length,'работа','работы','работ')}: `+
     `${f.done.length} закрыто, ${f.going.length} в работе, ${f.idle.length} ещё не начинали.`);
   if(f.late.length)
@@ -501,10 +525,59 @@ const MOOD={ok:['Всё по плану','ok'],warn:['Есть риски','warn
 /* ---------------- дашборд ---------------- */
 let lastTab=null,ksgX=0;
 let dashView=ls.get('aksg.dashview','');
+let sourceMonth='';
+const monthFormat=new Intl.DateTimeFormat('ru-RU',{month:'long',year:'numeric',timeZone:'UTC'});
+function sourceOverview(){
+  const source=S.sourceSchedule;
+  if(!source)return '';
+  const {plan,demand,totals}=source;
+  const series=[plan,demand.people,demand.machines,...demand.byKind.map(row=>row.periods)];
+  const dates=new Map();
+  for(const values of series)for(const p of values)dates.set(p.from,p.to);
+  const days=[...dates.keys()].sort();
+  const months=[...new Set(days.map(date=>date.slice(0,7)))];
+  if(!months.includes(sourceMonth))sourceMonth=months.at(-1)||'';
+  const selected=days.filter(date=>date.startsWith(sourceMonth));
+  const values=(rows,formatter)=>selected.map(date=>{
+    const value=rows.find(p=>p.from===date)?.n;
+    return `<td class="sum">${value==null?'—':formatter(value)}</td>`;
+  }).join('');
+  const amount=plan.filter(p=>p.from.startsWith(sourceMonth));
+  const head=`<thead><tr><th scope="col">Показатель</th>${selected.map(date=>
+    `<th scope="col">${fmt(date).slice(0,5)} – ${fmt(dates.get(date)).slice(0,5)}</th>`).join('')}</tr></thead>`;
+  return `<section class="card source-overview" aria-labelledby="sourceTitle">
+    <div class="source-heading">
+      <div><h3 id="sourceTitle">График заказчика</h3><p class="hint">${esc(source.name)}</p></div>
+      ${months.length?`<label class="field"><span>Месяц графика</span><select id="sourceMonth">${months.map(month=>
+        `<option value="${month}"${month===sourceMonth?' selected':''}>${monthFormat.format(E.ts(month+'-01'))}</option>`).join('')}</select></label>`:''}
+    </div>
+    <dl class="source-kpis">
+      ${[['Итог по смете',totals.contract],['Освоено'+(source.factDate?' на '+fmt(source.factDate):' по Excel'),totals.done],
+        ['Остаток по Excel',totals.rest],['План на месяц по Excel',amount.length?amount.reduce((sum,p)=>sum+p.n,0):null]]
+        .map(([label,value])=>`<div><dt>${label}</dt><dd>${E.money(value)}</dd></div>`).join('')}
+    </dl>
+    ${totals.contingency!=null?`<p class="hint">В итог по смете входят непредвиденные затраты ${E.money(totals.contingency)}.</p>`:''}
+    ${selected.length?`<div class="scroll"><table class="source-table" aria-label="План и потребность по декадам">
+        ${head}<tbody><tr><th scope="row">${source.planFromTotal?'План по итогу сметы':'Сумма по работам'}</th>${values(plan,E.money)}</tr>
+        <tr><th scope="row">Люди, чел.</th>${values(demand.people,String)}</tr>
+        <tr><th scope="row">Техника, ед.</th>${values(demand.machines,String)}</tr></tbody></table></div>
+      ${demand.byKind.length?`<details class="source-details"><summary>Техника по видам</summary>
+        <div class="scroll"><table class="source-table" aria-label="Техника по видам">${head}<tbody>
+        ${demand.byKind.map(row=>`<tr><th scope="row">${esc(row.kind)}</th>${values(row.periods,String)}</tr>`).join('')}
+        </tbody></table></div></details>`:''}`:''}
+  </section>`;
+}
 function dash(m){
   const plain=(dashView||(ME.role==='manager'?'plain':'tech'))==='plain';
-  if(plain)return dashPlain(m);
-  dashTech(m);
+  if(plain)dashPlain(m);
+  else dashTech(m);
+  const month=$('#sourceMonth',m);
+  if(month)month.onchange=()=>{
+    const details=$('.source-details',m)?.open;
+    sourceMonth=month.value;render();
+    if(details&&$('.source-details',m))$('.source-details',m).open=true;
+    $('#sourceMonth',m)?.focus();
+  };
 }
 /* Кабинет руководителя: то же состояние, но словами. */
 function dashPlain(m){
@@ -520,6 +593,7 @@ function dashPlain(m){
         :'идёт по плану'};
   });
   m.innerHTML=`
+  ${sourceOverview()}
   <div class="card plain">
     <div class="mood ${f.mood}"><span class="dot"></span>${esc(mood[0])}</div>
     <div class="big"><span data-count="${f.total}" data-suffix=" %">${f.total} %</span></div>
@@ -568,7 +642,45 @@ function dashTech(m){
       /^\d+ ?%?$/.test(String(v))?` data-count="${parseInt(v,10)}" data-suffix="${String(v).includes('%')?' %':''}"`:''}>${v}</b>
     ${p!=null?`<div class="bar"><i style="--w:${p}%;background:var(--${c})"></i></div>`:''}</div>`;
   const list=(a,fn,empty)=>a.length?a.map(fn).join(''):`<div class="empty">${empty}</div>`;
+  const MM=E.monthMoney(S.works,{now:NOW,evidence:S.evidence});
+  const need=E.resourceNeed(S.works,{now:NOW,days:7});
+  const win=E.windowsSoon(S.works,{now:NOW,days:7});
+  const monthName=MONTHNAME(NOW),monthOf=MONTHNAME(NOW,true);
+  /* Деньги показываем только когда они есть в графике: на ручных работах и на старом
+     недельном файле дашборд остаётся прежним. */
+  const moneyBlock=!MM.works?'':`
+  <div class="grid k4">
+    ${kpi('Освоено по графику',E.money(MM.done),'brand',MM.contract?Math.round(MM.done/MM.contract*100):0)}
+    ${kpi('Остаток работ',E.money(MM.rest),'idle')}
+    ${kpi('План на '+monthName,E.money(MM.plan),'idle')}
+    ${kpi('Оценка факта за '+monthName,MM.factObserved?E.money(MM.fact):'—',MM.factObserved&&MM.gap<0?'bad':'idle',
+      MM.factObserved&&MM.plan>0?Math.min(100,Math.round(MM.fact/MM.plan*100)):null)}
+  </div>
+  <div class="card"><h3>Приёмка в конце ${monthOf}</h3>
+    <p class="hint">Оценка по внесённому факту и подтверждениям за месяц. КС-2 проверяет и подписывает инспектор.</p>
+    <div class="rowline"><div class="grow">По работам с подтверждениями за месяц</div>
+      <b class="sum">${MM.factObserved?E.money(MM.readyCost):'—'}</b>
+      <span class="mut small" style="margin-left:10px">${MM.ready} ${MM.ready===1?'работа':'работ'}</span></div>
+    <div class="rowline"><div class="grow">По работам без подтверждений за месяц</div>
+      <b class="sum" style="color:var(--${MM.noProofCost?'warn':'mut'})">${MM.factObserved?E.money(MM.noProofCost):'—'}</b>
+      <span class="mut small" style="margin-left:10px">${MM.noProof} ${MM.noProof===1?'работа':'работ'}</span></div>
+    <div class="rowline"><div class="grow">Расхождение с планом месяца</div>
+      <b class="sum" style="color:var(--${MM.factObserved&&MM.gap<0?'bad':'mut'})">${MM.factObserved?E.money(MM.gap):'—'}</b></div>
+    <div class="btnrow" style="margin-top:12px"><a class="btn" href="#ksg">Открыть КСГ в деньгах</a></div>
+  </div>`;
+  const resBlock=(!need.people&&!need.machines&&!win.length)?'':`
+  <div class="card"><h3>Неделя: ресурсы и окна</h3>
+    <div class="rowline"><div class="grow">Нужно по графику на ближайшие 7 дней</div>
+      <b>${need.people} чел.</b><span class="mut" style="margin:0 10px">·</span><b>${need.machines} ед. техники</b></div>
+    <p class="hint">Пиковая потребность на отдельной работе. Сводные значения Excel доступны в графике заказчика.</p>
+    ${need.works.length?`<div class="small mut" style="margin-top:6px">Работ в этой неделе: ${need.works.length}</div>`:''}
+    ${win.length?`<div style="margin-top:12px"><b>Нужно технологическое «окно»: ${win.length}</b>
+      ${win.slice(0,5).map(w=>`<div class="rowline" data-go="${w.id}"><div class="grow">${esc(w.name)}</div>
+        <span class="small mut">${fmt(w.planStart)} → ${fmt(w.planEnd)}</span></div>`).join('')}</div>`
+      :'<div class="small mut" style="margin-top:8px">Работ, которым нужно окно, на этой неделе нет.</div>'}
+  </div>`;
   m.innerHTML=`
+  ${sourceOverview()}
   ${pending.size||fileQueue.size?`<div class="note warn"><div>
      <b>Не отправлено: ${pending.size} ${pending.size===1?'правка':'правок'}${fileQueue.size?', файлов '+fileQueue.size:''}.</b>
      ${navigator.onLine?' Идёт отправка на сервер.':' Связи нет — всё сохраняется в устройстве.'}
@@ -585,22 +697,31 @@ function dashTech(m){
     ${kpi('Отклонения',bad.length,'bad')}
     ${kpi('Без подтверждения',noProof.length,'warn')}
   </div>
+  ${moneyBlock}
   <div class="card"><h3>Освоение: план, факт, прогноз</h3>
     <div id="dashCurve"></div>
-    <div class="btnrow" style="margin-top:12px"><a class="btn" href="#chart">Все графики: Гантт, участки, отклонения</a></div></div>
-  <div class="grid k2">
+    <div class="btnrow" style="margin-top:12px"><a class="btn" href="#chart">Все графики: Гант, участки, отклонения</a></div></div>
+  <div class="${cascade.length?'grid k2 cascade-grid':''}">
     <div class="card"><h3>Требуют решения</h3>
       ${list(bad.concat(warn),r=>`<div class="rowline" data-go="${r.w.id}">
         <div class="grow"><div>${esc(r.w.name)}</div>
-          <div class="small mut">${esc(secShort(r.w.section))} · ${PKR(r.w.pkFrom,r.w.pkTo)}</div></div>
+          <div class="small mut">${esc(secShort(r.w.section))} · ${workPkLabel(r.w)}</div></div>
         <div class="small mut">ожид. ${r.c.expected}% / факт ${r.w.progress}%</div>
         ${chip(r.c.delayDays+' дн.',r.c.level)}</div>`,'Отклонений нет — все работы идут по плану')}</div>
-    <div class="card"><h3>Каскад зависимостей</h3>
-      ${list(cascade,r=>`<div class="rowline" data-go="${r.w.id}">
+    ${cascade.length?`<div class="card"><h3>Каскад зависимостей</h3>
+      ${cascade.map(r=>`<div class="rowline" data-go="${r.w.id}">
         <div class="grow"><div>${esc(r.w.name)}</div>
-          <div class="small mut">ждёт ${r.c.blockerWorks.map(b=>b.id+' · '+b.name).join(', ')}</div></div>
-        ${chip('+'+r.c.delayDays+' дн.','warn')}</div>`,'Сдвигов от предшественников нет')}</div>
+          <div class="small mut">Ждёт завершения: ${esc(r.c.blockerWorks.map(b=>b.name).join(', '))}</div></div>
+        ${chip('Прогноз +'+r.c.delayDays+' дн.','warn')}</div>`).join('')}</div>`:''}
   </div>
+  ${cascade.length?'':`<div class="card cascade-empty">
+    <h3>Каскад зависимостей</h3>
+    <p class="hint">${S.works.some(w=>E.depIds(w).length)
+      ?'Связи между работами заданы. На отчётную дату сдвигов по этим связям нет.'
+      :'В графике нет связей между работами. Каскад появится, когда в КСГ будут указаны предшественники и возникнет сдвиг.'}</p>
+    <a class="btn sm" href="#ksg">Открыть КСГ</a>
+  </div>`}
+  ${resBlock}
   <div class="card"><h3>Готовность по участкам</h3>
     ${list(S.sections,s=>{const ws=S.works.filter(w=>w.section===s.id);
       const p=ws.length?Math.round(ws.reduce((a,w)=>a+w.progress,0)/ws.length):0;
@@ -654,11 +775,12 @@ async function sCurve(box,opt){
   if(!document.body.contains(box))return;
   const c=E.curves(S,{now:NOW,history:hist,schedule:SCH,points:o.points||72});
   if(!c.plan.length){box.innerHTML='<div class="empty">Нет работ с плановыми сроками</div>';return}
-  const W=1000,H=o.h||300,L=40,R=16,T=16,B=28;
+  const W=1000,H=o.h||300,L=40,R=16,T=33,B=28;
   const x=t=>L+(t-c.t0)/((c.t1-c.t0)||1)*(W-L-R);
   const y=v=>T+(100-v)/100*(H-T-B);
   const late=c.endForecast>c.endPlan;
   const gap=Math.round((c.factNow-c.planNow)*10)/10;
+  const dateX=E.clamp(x(c.now),L+48,W-R-48);
   box.innerHTML=`<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;max-height:${H}px" role="img"
       aria-label="Кривая освоения: план, факт, прогноз">
     ${[0,25,50,75,100].map(v=>`<line x1="${L}" y1="${y(v)}" x2="${W-R}" y2="${y(v)}" stroke="var(--line)"/>
@@ -670,15 +792,15 @@ async function sCurve(box,opt){
       stroke-linejoin="round" stroke-linecap="round"/>
     <path d="${dline(c.forecast,x,y)}" fill="none" stroke="var(--${late?'warn':'ok'})" stroke-width="2.5"
       stroke-dasharray="7 5" stroke-linejoin="round"/>
-    <line x1="${x(c.now)}" y1="${T}" x2="${x(c.now)}" y2="${H-B}" stroke="var(--brand)" stroke-width="2"/>
+    <path d="M${dateX} ${T-8} H${x(c.now)} V${H-B}" fill="none" stroke="var(--brand)" stroke-width="1.5" stroke-dasharray="4 3"/>
     <circle cx="${x(c.now)}" cy="${y(c.factNow)}" r="4.5" fill="var(--brand)"/>
     <circle cx="${x(c.now)}" cy="${y(c.planNow)}" r="4" fill="var(--idle)"/>
-    <text x="${x(c.now)+6}" y="${T+12}" font-size="11" fill="var(--brand)">сегодня</text>
+    <text x="${dateX}" y="${T-13}" font-size="11" fill="var(--brand)" text-anchor="middle">На ${fmt(E.iso(c.now))}</text>
   </svg>
   <div class="legend">
     <span><i style="background:var(--idle)"></i>план ${c.planNow} %</span>
     <span><i style="background:var(--brand)"></i>факт ${c.factNow} %</span>
-    <span><i class="dash" style="background:var(--${late?'warn':'ok'})"></i>прогноз до ${fmt(E.iso(c.endForecast))}</span>
+    <span><i class="dash" style="color:var(--${late?'warn':'ok'})"></i>прогноз до ${fmt(E.iso(c.endForecast))}</span>
   </div>
   <p class="hint">${gap<0
     ? `Факт ниже плана на <b>${Math.abs(gap)}</b> пункта. По сегодняшнему темпу объект закроется
@@ -690,51 +812,73 @@ async function sCurve(box,opt){
       : 'Факт построен по записям хронологии.'}</p>`;
 }
 
-/* ---- 2. Диаграмма Гантта со связями ---- */
+/* ---- 2. Диаграмма Ганта со связями ---- */
+let ganttPlanOnly=false;
 function ganttChart(box){
   if(!box)return;
-  const ws=S.works.filter(w=>!isNaN(E.planStartTs(w))&&!isNaN(E.planEndTs(w)))
+  const ws=S.works.filter(w=>w.planStart||w.planEnd)
     .sort((a,b)=>E.planStartTs(a)-E.planStartTs(b));
+  const undated=S.works.filter(w=>!w.planStart&&!w.planEnd);
   if(!ws.length){box.innerHTML='<div class="empty">Нет работ с плановыми сроками</div>';return}
-  const t0=Math.min.apply(null,ws.map(E.planStartTs).concat([NOW]));
-  const t1=Math.max.apply(null,ws.map(w=>Math.max(E.planEndTs(w),eta(w))).concat([NOW]));
-  const L=228,R=16,T=30,RH=26,H=T+ws.length*RH+22,W=1000;
+  const t0=Math.min(...ws.map(E.planStartTs),ganttPlanOnly?Infinity:NOW);
+  const t1=Math.max(...ws.map(w=>ganttPlanOnly?E.planEndTs(w):Math.max(E.planEndTs(w),eta(w))),
+    t0+E.DAY,ganttPlanOnly?-Infinity:NOW);
+  const L=308,R=34,T=30,RH=26,H=T+ws.length*RH+22,W=1000;
   const x=t=>L+(t-t0)/((t1-t0)||1)*(W-L-R);
   const yc=i=>T+i*RH+RH/2;
   const pos={};ws.forEach((w,i)=>{pos[w.id]={i,x1:x(E.planStartTs(w)),x2:x(E.planEndTs(w)),y:yc(i)}});
   const col=w=>w.status==='done'?'ok':calc(w).level;
-  box.innerHTML=`<div class="scroll"><svg viewBox="0 0 ${W} ${H}" style="width:100%;min-width:720px;height:${H}px"
-      role="img" aria-label="Диаграмма Гантта">
+  box.innerHTML=`
+    <div class="btnrow gantt-modes" role="group" aria-label="Шкала диаграммы Ганта">
+      <button class="btn sm${ganttPlanOnly?'':' pri'}" data-gantt-view="forecast" aria-pressed="${!ganttPlanOnly}">С прогнозом</button>
+      <button class="btn sm${ganttPlanOnly?' pri':''}" data-gantt-view="plan" aria-pressed="${ganttPlanOnly}">Плановый период</button>
+    </div>
+    <div class="scroll" tabindex="0" role="region" aria-label="Шкала сроков Ганта"><svg viewBox="0 0 ${W} ${H}" class="gantt-diagram"
+      role="img" aria-label="Диаграмма Ганта">
+    <defs><clipPath id="gantt-work-names"><rect x="0" y="0" width="${L-66}" height="${H}"/></clipPath></defs>
+    <text x="8" y="${T-14}" font-size="11" fill="var(--mut)">Работа</text>
+    <text x="${L-18}" y="${T-14}" font-size="11" fill="var(--mut)" text-anchor="end">Факт</text>
     ${monthTicks(t0,t1,12).map(k=>`<line x1="${x(k.t)}" y1="${T-8}" x2="${x(k.t)}" y2="${H-14}" stroke="var(--line)"/>
-      <text x="${x(k.t)}" y="${T-14}" font-size="11" fill="var(--mut)" text-anchor="middle">${esc(k.s)}</text>`).join('')}
+      <text x="${x(k.t)}" y="${T-14}" font-size="11" fill="var(--mut)"
+        text-anchor="${x(k.t)<L+30?'start':x(k.t)>W-R-30?'end':'middle'}">${esc(k.s)}</text>`).join('')}
     ${ws.map((w,i)=>`<line x1="${L}" y1="${T+i*RH}" x2="${W-R}" y2="${T+i*RH}" stroke="var(--line)" opacity=".5"/>`).join('')}
     ${ws.map(w=>E.depIds(w).filter(d=>pos[d]).map(d=>{
-      const a=pos[d],b=pos[w.id],mx=Math.max(a.x2+8,b.x1-10);
-      return `<path d="M${a.x2} ${a.y} H${mx} V${b.y} H${b.x1-4}" fill="none" stroke="var(--mut)"
-        stroke-width="1" opacity=".5"/><circle cx="${b.x1-3}" cy="${b.y}" r="2" fill="var(--mut)"/>`;
+      const a=pos[d],b=pos[w.id],mx=Math.min(W-R,Math.max(a.x2+8,b.x1-10));
+      const end=Math.max(L,b.x1-4);
+      return `<path d="M${a.x2} ${a.y} H${mx} V${b.y} H${end}" fill="none" stroke="var(--mut)"
+        stroke-width="1" opacity=".5"/><circle cx="${end}" cy="${b.y}" r="2" fill="var(--mut)"/>`;
     }).join('')).join('')}
     ${ws.map((w,i)=>{
       const c=col(w),a=pos[w.id],f=eta(w),wd=Math.max(3,a.x2-a.x1);
-      const fx=x(f),tail=fx>a.x2+1;
+      const fx=x(f),tail=!ganttPlanOnly&&fx>a.x2+1;
       return `<g><title>${esc(w.id+' '+w.name)} · план ${fmt(w.planStart)} → ${fmt(w.planEnd)} · факт ${w.progress} %${
           tail?' · прогноз '+fmt(E.iso(f)):''}</title>
-        <text x="8" y="${a.y+4}" font-size="12" fill="var(--ink)">${esc(cut(w.id+' '+w.name,30))}</text>
+        <text x="8" y="${a.y+4}" font-size="12" fill="var(--ink)" clip-path="url(#gantt-work-names)">${esc(cut(w.name,33))}</text>
+        <text x="${L-18}" y="${a.y+4}" font-size="12" fill="var(--ink)" text-anchor="end">${w.progress} %</text>
         <rect x="${a.x1}" y="${a.y-8}" width="${wd}" height="16" rx="4" fill="var(--idle-soft)" stroke="var(--line)"/>
         ${tail?`<rect x="${a.x2}" y="${a.y-5}" width="${Math.max(2,fx-a.x2)}" height="10" rx="3"
             fill="var(--warn)" opacity=".35"/>`:''}
         <rect class="grow" x="${a.x1}" y="${a.y-8}" width="${Math.max(0,wd*w.progress/100)}" height="16" rx="4"
           fill="var(--${c})" opacity=".9"/>
-        <text x="${a.x1+wd+6}" y="${a.y+4}" font-size="11" fill="var(--mut)">${w.progress} %</text></g>`;
+        </g>`;
     }).join('')}
-    <line x1="${x(NOW)}" y1="${T-8}" x2="${x(NOW)}" y2="${H-14}" stroke="var(--brand)" stroke-width="2"/>
-    <text x="${x(NOW)}" y="${H-2}" font-size="11" fill="var(--brand)" text-anchor="middle">сегодня</text>
+    ${NOW>=t0&&NOW<=t1?`<line x1="${x(NOW)}" y1="${T-8}" x2="${x(NOW)}" y2="${H-14}"
+      stroke="var(--brand)" stroke-width="2" stroke-dasharray="4 3"/>`:''}
   </svg></div>
   <div class="legend">
     <span><i style="background:var(--idle-soft);border:1px solid var(--line)"></i>плановый срок</span>
-    <span><i style="background:var(--ok)"></i>сделано</span>
-    <span><i style="background:var(--warn);opacity:.45"></i>прогнозный хвост за план</span>
+    <span>Цветная заливка — готовая доля работы</span>
+    ${ganttPlanOnly?'':'<span><i style="background:var(--warn);opacity:.45"></i>прогноз после планового срока</span>'}
     <span><i class="arrow"></i>связь «после»</span>
-  </div>`;
+    ${NOW>=t0&&NOW<=t1?`<span><i class="dash" style="color:var(--brand)"></i>отчётная дата ${fmt(E.iso(NOW))}</span>`:''}
+  </div>
+  ${undated.length?`<details class="pk-missing"><summary>Работы без плановых дат · ${undated.length}</summary>
+    <ul>${undated.map(w=>`<li>${esc(w.name)}</li>`).join('')}</ul></details>`:''}`;
+  for(const button of $$('[data-gantt-view]',box))button.onclick=()=>{
+    ganttPlanOnly=button.dataset.ganttView==='plan';
+    ganttChart(box);
+    $('[data-gantt-view][aria-pressed="true"]',box)?.focus({preventScroll:true});
+  };
 }
 
 /* ---- 3. Участки: ожидание против факта ---- */
@@ -747,27 +891,42 @@ function sectionBars(box){
     return{s,n:ws.length,f:Math.round(f),e:Math.round(e)};
   });
   if(!rows.length){box.innerHTML='<div class="empty">Участки не заведены</div>';return}
-  const W=1000,H=250,L=40,R=16,T=14,B=46;
+  const W=Math.max(700,56+rows.length*110),H=286,L=40,R=16,T=25,B=76;
   const y=v=>T+(100-v)/100*(H-T-B);
   const bw=Math.min(74,(W-L-R)/rows.length/2.6);
   const cx=i=>L+(W-L-R)*(i+0.5)/rows.length;
-  box.innerHTML=`<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;max-height:${H}px" role="img"
+  const labelLines=name=>{
+    const lines=[''];
+    for(const word of name.split(/\s+/)){
+      const i=lines.length-1, candidate=[lines[i],word].filter(Boolean).join(' ');
+      if(candidate.length<=16||!lines[i])lines[i]=candidate;
+      else lines.push(word);
+    }
+    return lines.slice(0,3).map((line,i)=>cut(line+(i===2&&lines.length>3?'…':''),16));
+  };
+  box.innerHTML=`<div class="scroll" tabindex="0" role="region" aria-label="Готовность участков">
+    <svg viewBox="0 0 ${W} ${H}" class="section-diagram" style="--section-width:${W}px" role="img"
       aria-label="Готовность по участкам: ожидание и факт">
     ${[0,25,50,75,100].map(v=>`<line x1="${L}" y1="${y(v)}" x2="${W-R}" y2="${y(v)}" stroke="var(--line)"/>
       <text x="${L-6}" y="${y(v)+4}" font-size="11" fill="var(--mut)" text-anchor="end">${v}</text>`).join('')}
     ${rows.map((r,i)=>{
       const c=cx(i),lvl=r.f+10<r.e?(r.f+25<r.e?'bad':'warn'):'ok';
-      return `<g><title>${esc(r.s.name)} · ожидалось ${r.e} %, сделано ${r.f} %</title>
+      const location=r.s.from!==r.s.to?PKR(r.s.from,r.s.to):'';
+      return `<g><title>${esc(r.s.name)}${location?' · '+location:''} · ожидалось ${r.e} %, сделано ${r.f} %</title>
         <rect class="growY" x="${c-bw-3}" y="${y(r.e)}" width="${bw}" height="${H-B-y(r.e)}" rx="4" fill="var(--idle)" opacity=".55"/>
         <rect class="growY" x="${c+3}" y="${y(r.f)}" width="${bw}" height="${H-B-y(r.f)}" rx="4" fill="var(--${lvl})"/>
         <text x="${c-bw/2-3}" y="${y(r.e)-5}" font-size="11" fill="var(--mut)" text-anchor="middle">${r.e}</text>
         <text x="${c+bw/2+3}" y="${y(r.f)-5}" font-size="12" font-weight="600" fill="var(--${lvl})" text-anchor="middle">${r.f}</text>
-        <text x="${c}" y="${H-B+18}" font-size="12" fill="var(--ink)" text-anchor="middle">${esc(cut(secShort(r.s.id),22))}</text>
-        <text x="${c}" y="${H-B+34}" font-size="11" fill="var(--mut)" text-anchor="middle">${esc(E.pkRange(r.s.from,r.s.to))}</text></g>`;
+        <text y="${H-B+17}" font-size="11" fill="var(--ink)" text-anchor="middle">${labelLines(secShort(r.s.id))
+          .map((line,j)=>`<tspan x="${c}" dy="${j?14:0}">${esc(line)}</tspan>`).join('')}</text>
+        ${location?`<text x="${c}" y="${H-B+62}" font-size="10" fill="var(--mut)" text-anchor="middle">${esc(cut(location,24))}</text>`:''}</g>`;
     }).join('')}
-  </svg>
-  <div class="legend"><span><i style="background:var(--idle);opacity:.55"></i>ожидалось к сегодня</span>
+  </svg></div>
+  <p class="hint section-scroll-hint hide">Прокрутите вправо, чтобы увидеть все участки →</p>
+  <div class="legend"><span><i style="background:var(--idle);opacity:.55"></i>ожидалось на отчётную дату</span>
     <span><i style="background:var(--ok)"></i>сделано</span></div>`;
+  const scroll=$('.scroll',box);
+  $('.section-scroll-hint',box).classList.toggle('hide',scroll.scrollWidth<=scroll.clientWidth);
 }
 
 /* ---- 4. Отклонение по работам: факт минус ожидание ---- */
@@ -808,7 +967,7 @@ function charts(m){
     <p class="hint">Серая линия — как должно идти по плану, красная — как идёт на самом деле,
       пунктир — куда придём при нынешнем темпе.</p>
     <div id="chSc"></div></div>
-  <div class="card"><h3>Диаграмма Гантта</h3>
+  <div class="card"><h3>Диаграмма Ганта</h3>
     <p class="hint">Полоса — плановый срок работы, заливка внутри — выполненный объём,
       тонкие линии — связи «после».</p>
     <div id="chG"></div></div>
@@ -830,97 +989,185 @@ function charts(m){
    под лентой показывается поперечник на этом месте и список работ. */
 let PKSEL=ls.get('aksg.pksel',null),LAYER=ls.get('aksg.layer','');
 const kindColor=w=>w.status==='done'?'ok':calc(w).level;
+const hasChainage=w=>w.source!=='excel'||Number(w.pkFrom)!==0||Number(w.pkTo)!==0||
+  Boolean(window.AKSGImport?.pickets(w.name));
+const workPkLabel=w=>hasChainage(w)?PKR(w.pkFrom,w.pkTo):'Пикетаж не указан';
 
 function pkBounds(){
-  const a=S.sections.map(s=>+s.from).concat(S.works.map(w=>+w.pkFrom)).filter(isFinite);
-  const b=S.sections.map(s=>+s.to).concat(S.works.map(w=>+w.pkTo)).filter(isFinite);
-  const lo=a.length?Math.min.apply(null,a):0, hi=b.length?Math.max.apply(null,b):lo+100;
-  return{lo,hi:hi>lo?hi:lo+100};
+  const coordinates=S.sections.filter(s=>s.from!==s.to).flatMap(s=>[s.from,s.to])
+    .concat(S.works.filter(hasChainage).flatMap(w=>[w.pkFrom,w.pkTo])).filter(Number.isFinite);
+  if(!coordinates.length)return{lo:0,hi:1};
+  const lo=Math.min(...coordinates),hi=Math.max(...coordinates);
+  return{lo,hi:hi>lo?hi:lo+1};
 }
-/* что происходит на этом пикете в данном слое */
-function atPk(kind,pk){
-  const ws=S.works.filter(w=>E.workKind(w)===kind&&pk>=Math.min(w.pkFrom,w.pkTo)&&pk<=Math.max(w.pkFrom,w.pkTo));
-  if(!ws.length)return null;
-  const done=ws.every(w=>w.status==='done');
-  const worst=ws.some(w=>calc(w).level==='bad')?'bad':ws.some(w=>calc(w).level==='warn')?'warn':'ok';
-  const p=Math.round(ws.reduce((a,w)=>a+w.progress,0)/ws.length);
-  return{works:ws,level:done?'ok':worst,done,progress:p};
+function chainageTicks(lo,hi,maxIntervals=5){
+  const span=hi-lo,target=span/maxIntervals;
+  const order=10**Math.floor(Math.log10(target));
+  const step=[1,2,5,10].find(n=>n*order>=target)*order;
+  const ticks=[lo];
+  for(let n=Math.ceil(lo/step);n*step<hi;n++){
+    const pk=n*step;
+    if(pk-lo>=span*.12&&hi-pk>=span*.12)ticks.push(pk);
+  }
+  return ticks.concat(hi);
+}
+const pkStart=w=>Math.min(w.pkFrom,w.pkTo);
+const pkEnd=w=>Math.max(w.pkFrom,w.pkTo);
+const coversPk=(w,pk)=>pk>=pkStart(w)-1e-8&&pk<=pkEnd(w)+1e-8;
+
+function chainagePlaces(works){
+  return [...new Set(works.flatMap(w=>[pkStart(w),pkEnd(w)]))].sort((a,b)=>a-b);
+}
+function nearestWorkPk(works,pk){
+  if(!works.length)return null;
+  if(Number.isFinite(pk)&&works.some(w=>coversPk(w,pk)))return pk;
+  const places=chainagePlaces(works);
+  if(!Number.isFinite(pk))return places[0];
+  return places.reduce((best,at)=>Math.abs(at-pk)<Math.abs(best-pk)?at:best);
+}
+function chainageTone(works){
+  const colors=works.map(kindColor);
+  return colors.includes('bad')?'bad':colors.includes('warn')?'warn':'ok';
+}
+function chainageMap(works){
+  const {lo,hi}=pkBounds(),x=pk=>100*(pk-lo)/(hi-lo);
+  const places=chainagePlaces(works),ticks=chainageTicks(lo,hi,4);
+  const options=[...new Set(places.concat(PKSEL))].sort((a,b)=>a-b);
+  const marker=pk=>{
+    const here=works.filter(w=>coversPk(w,pk));
+    const label=PK(pk)+' · '+plural(here.length,'работа','работы','работ');
+    const showsLabel=places.length<=6&&places.every(at=>at===pk||Math.abs(x(at)-x(pk))>=16);
+    return `<button type="button" class="chain-pin c-${chainageTone(here)}" style="--pk-x:${x(pk)}%"
+      data-select-pk="${pk}" aria-pressed="${PKSEL===pk}" aria-label="${label}" title="${label}">
+      ${showsLabel?`<span class="chain-pin-label" aria-hidden="true">${PK(pk)}</span>`:''}</button>`;
+  };
+  const ranges=works.filter(w=>pkEnd(w)>pkStart(w));
+  return `<section class="card chain-map" aria-label="Шкала пикетажа">
+    <div class="chain-map-head">
+      <div><h3>Работы на линии</h3><span class="hint">${PKR(lo,hi)}</span></div>
+      <label class="field"><span>Выбранный пикет</span><select data-pk-control>
+        ${options.map(pk=>`<option value="${pk}"${pk===PKSEL?' selected':''}>${PK(pk)}</option>`).join('')}
+      </select></label>
+    </div>
+    <div class="chain-map-scale">
+      <div class="chain-track" data-chain-track title="Нажмите, чтобы выбрать ближайшее место с работами">
+        <div class="chain-range-strip" aria-hidden="true">${ranges.map(w=>`<i class="c-${kindColor(w)}"
+          style="left:${x(pkStart(w))}%;width:${x(pkEnd(w))-x(pkStart(w))}%" title="${esc(w.name)}"></i>`).join('')}</div>
+        <div class="chain-rails" aria-hidden="true"></div>
+        ${places.map(marker).join('')}
+        ${places.includes(PKSEL)?'':`<span class="chain-between" style="--pk-x:${x(PKSEL)}%" aria-hidden="true"></span>`}
+      </div>
+      <div class="chain-scale-labels" aria-hidden="true">${ticks.map((pk,i)=>`<span class="${i===0?'chain-first':i===ticks.length-1?'chain-last':''}"
+        style="--pk-x:${x(pk)}%">${PK(pk)}</span>`).join('')}</div>
+    </div>
+    <p class="hint chain-map-guide">Точки обозначают пикеты, полосы — диапазоны работ. Нажмите на точку или выберите пикет из списка.</p>
+  </section>`;
+}
+function chainageWorkList(works,{location=false}={}){
+  return `<div class="chain-work-list">${works.map(w=>{
+    const c=calc(w);
+    return `<button type="button" class="chain-work" data-chain-work="${esc(w.id)}">
+      <span class="chain-work-copy"><b>${esc(w.name)}</b><small>${esc(secShort(w.section))}${location?' · '+workPkLabel(w):''}</small></span>
+      <span class="chain-work-fact"><strong>${w.progress} %</strong><small>готово</small></span>
+      ${mark(w,c)}<span class="chain-work-arrow" aria-hidden="true">›</span>
+    </button>`;
+  }).join('')}</div>`;
+}
+function chainageSelection(works){
+  const here=works.filter(w=>coversPk(w,PKSEL));
+  return `<section class="card chain-selected" aria-live="polite" aria-label="Работы на выбранном пикете">
+    <div class="chain-selected-head"><h3>${PK(PKSEL)}</h3><span class="hint">${plural(here.length,'работа','работы','работ')}</span></div>
+    ${chainageWorkList(here,{location:true})}
+  </section>`;
+}
+function chainageUnmapped(works,open){
+  if(!works.length)return '';
+  return `<details class="card chain-unmapped"${open?' open':''}>
+    <summary>Работы без пикетажа <span>${works.length}</span></summary>
+    <p class="hint">${RO()?'Откройте карточку, чтобы посмотреть сведения о работе.':'Откройте карточку, чтобы указать пикетаж.'}</p>
+    ${chainageWorkList(works)}
+  </details>`;
+}
+function bindChainage(box,works,renderView){
+  const selectPk=(pk,focus)=>{
+    PKSEL=nearestWorkPk(works,pk);
+    if(PKSEL==null)return;
+    ls.set('aksg.pksel',PKSEL);
+    renderView();
+    const control=focus==='pin'
+      ?$$('[data-select-pk]',box).find(b=>+b.dataset.selectPk===PKSEL)
+      :focus==='select'?$('[data-pk-control]',box):null;
+    control?.focus({preventScroll:true});
+  };
+  box.onclick=e=>{
+    const work=e.target.closest('[data-chain-work]');
+    if(work){const w=S.works.find(w=>w.id===work.dataset.chainWork);if(w)editWork(w);return}
+    const section=e.target.closest('[data-chain-section]');
+    if(section&&!RO()){const s=S.sections.find(s=>s.id===section.dataset.chainSection);if(s)editSection(s);return}
+    const pin=e.target.closest('[data-select-pk]');
+    if(pin){selectPk(+pin.dataset.selectPk,'pin');return}
+    const track=e.target.closest('[data-chain-track]');
+    if(track){
+      const {lo,hi}=pkBounds(),r=track.getBoundingClientRect();
+      if(!r.width)return;
+      const ratio=E.clamp((e.clientX-r.left)/r.width,0,1);
+      selectPk(Math.round((lo+ratio*(hi-lo))*100)/100);
+    }
+  };
+  const select=$('[data-pk-control]',box);
+  if(select)select.onchange=()=>selectPk(+select.value,'select');
 }
 
 function layersView(box){
-  const {lo,hi}=pkBounds(),sp=hi-lo||1;
-  const kinds=E.KINDS.filter(k=>S.works.some(w=>E.workKind(w)===k.id)).reverse(); /* снизу вверх */
-  if(!kinds.length){box.innerHTML='<div class="card empty">Работы не заведены</div>';return}
-  const shown=LAYER?kinds.filter(k=>k.id===LAYER):kinds;
-  const W=1000,L=172,R=24,T=34,RH=46,H=T+shown.length*RH+40;
-  const x=pk=>L+(pk-lo)/sp*(W-L-R);
-  const step=sp>400?100:sp>150?50:sp>60?20:10;
-  const ticks=[];for(let v=Math.ceil(lo/step)*step;v<=hi;v+=step)ticks.push(v);
-
-  box.innerHTML=`
-  <div class="filters" id="layerPick">
-    <button data-l="" aria-pressed="${!LAYER}">Все слои</button>
-    ${E.KINDS.filter(k=>S.works.some(w=>E.workKind(w)===k.id)).map(k=>
-      `<button data-l="${k.id}" aria-pressed="${LAYER===k.id}">${esc(k.name)}</button>`).join('')}
-  </div>
-  <div class="scroll"><svg viewBox="0 0 ${W} ${H}" style="width:100%;min-width:700px;height:${H}px" id="pkband"
-      role="img" aria-label="Работы по пикетажу, слои стройки">
-    ${ticks.map(v=>`<line x1="${x(v)}" y1="${T-12}" x2="${x(v)}" y2="${H-26}" stroke="var(--line)"/>
-      <text x="${x(v)}" y="${H-8}" font-size="11" fill="var(--mut)" text-anchor="middle">${PK(v)}</text>`).join('')}
-    ${S.sections.map(s=>`<line x1="${x(s.to)}" y1="${T-18}" x2="${x(s.to)}" y2="${H-26}" stroke="var(--mut)"
-        stroke-dasharray="4 4" opacity=".7"/>
-      <text x="${(x(s.from)+x(s.to))/2}" y="${T-20}" font-size="11" fill="var(--mut)" text-anchor="middle">${esc(secShort(s.id))}</text>`).join('')}
-    ${shown.map((k,i)=>{
-      const y=T+i*RH, ws=S.works.filter(w=>E.workKind(w)===k.id);
-      return `<g><text x="8" y="${y+22}" font-size="12" fill="var(--ink)">${esc(cut(k.name,22))}</text>
-        <text x="8" y="${y+36}" font-size="10" fill="var(--mut)">${esc(cut(k.hint,24))}</text>
-        <rect x="${L}" y="${y+8}" width="${W-L-R}" height="24" rx="5" fill="var(--idle-soft)" opacity=".55"/>
-        ${ws.map(w=>{
-          const a=x(Math.min(w.pkFrom,w.pkTo)),b=x(Math.max(w.pkTo,w.pkFrom)),wd=Math.max(4,b-a);
-          const c=kindColor(w);
-          return `<g class="seg" data-w="${esc(w.id)}" style="cursor:pointer">
-            <title>${esc(w.id+' '+w.name)} · ${PKR(w.pkFrom,w.pkTo)} · факт ${w.progress} % · ${esc(w.status==='done'?'выполнена':LVL[calc(w).level])}</title>
-            <rect x="${a}" y="${y+8}" width="${wd}" height="24" rx="5" fill="var(--${c})" opacity=".22"/>
-            <rect class="grow" x="${a}" y="${y+8}" width="${Math.max(2,wd*w.progress/100)}" height="24" rx="5" fill="var(--${c})"/>
-            ${wd>58?`<text x="${a+6}" y="${y+24}" font-size="11" fill="#fff" style="pointer-events:none">${w.progress} %</text>`:''}
-          </g>`}).join('')}
-      </g>`}).join('')}
-    ${PKSEL!=null?`<line x1="${x(PKSEL)}" y1="${T-18}" x2="${x(PKSEL)}" y2="${H-26}" stroke="var(--brand)" stroke-width="2"/>
-      <circle cx="${x(PKSEL)}" cy="${T-18}" r="4" fill="var(--brand)"/>`:''}
-  </svg></div>
-  <div class="legend">
-    <span><i style="background:var(--ok)"></i>в норме или закрыто</span>
-    <span><i style="background:var(--warn)"></i>риск</span>
-    <span><i style="background:var(--bad)"></i>отставание</span>
-    <span><i style="background:var(--idle-soft);border:1px solid var(--line)"></i>работ нет</span>
-    <span class="mut">бледная заливка — плановый фронт, яркая — выполнено</span>
-  </div>
-  <p class="hint">Нажмите на ленту, чтобы выбрать пикет: ниже появится поперечник пути на этом месте
-    и список работ, которые его затрагивают.</p>
-  <div id="pkDetail"></div>`;
-
-  $('#layerPick').onclick=e=>{const b=e.target.closest('button');if(!b)return;
-    LAYER=b.dataset.l;ls.set('aksg.layer',LAYER);layersView(box)};
-  const svg=$('#pkband');
-  svg.onclick=e=>{
-    const g=e.target.closest('.seg');
-    const r=svg.getBoundingClientRect();
-    const vx=(e.clientX-r.left)/r.width*W;
-    if(vx>L){PKSEL=Math.round((lo+(vx-L)/(W-L-R)*sp)*100)/100;ls.set('aksg.pksel',PKSEL)}
-    if(g&&e.detail===2){const w=S.works.find(v=>v.id===g.dataset.w);if(w)return editWork(w)}
-    layersView(box);
+  if(!S.works.length){box.innerHTML='<div class="card empty">Работы не заведены</div>';return}
+  const groups=E.KINDS.map(k=>({id:k.id,name:k.name,works:S.works.filter(w=>E.workKind(w)===k.id)})).filter(g=>g.works.length);
+  const group=groups.find(g=>g.id===LAYER);
+  if(!group)LAYER='';
+  const works=group?.works||S.works,mapped=works.filter(hasChainage),unmapped=works.filter(w=>!hasChainage(w));
+  const unmappedOpen=$('.chain-unmapped',box)?.open;
+  if(mapped.length)PKSEL=nearestWorkPk(mapped,PKSEL);
+  const filter=(id,name,items)=>{
+    const count=items.filter(hasChainage).length;
+    return `<button type="button" data-l="${id}" aria-pressed="${id===LAYER}" class="chain-layer">
+      <b>${esc(name)}</b><small>${plural(items.length,'работа','работы','работ')} · ${count} на схеме</small></button>`;
   };
-  pkDetail($('#pkDetail'));
+  box.innerHTML=`
+    <div class="card chain-layers">
+      <h3>Слои работ</h3>
+      <div id="layerPick" class="chain-layer-grid" role="group" aria-label="Фильтр по слоям">
+        ${filter('','Все слои',S.works)}
+        ${groups.map(g=>filter(g.id,g.name,g.works)).join('')}
+      </div>
+    </div>
+    <div class="chain-view-heading" aria-live="polite"><h3>${esc(group?.name||'Все слои')}</h3>
+      <span class="hint">${mapped.length} на схеме · ${unmapped.length} без пикетажа</span></div>
+    ${mapped.length?`<div class="chain-layout">${chainageMap(mapped)}${chainageSelection(mapped)}</div>
+      <div id="pkDetail"></div>${chainageUnmapped(unmapped,unmappedOpen)}`:
+      `<section class="card chain-unplaced"><h3>Работы без пикетажа</h3>
+        <p class="hint">У работ этого слоя пока нет координат. Выберите строку, чтобы открыть карточку.</p>
+        ${chainageWorkList(unmapped)}</section>`}`;
+  const renderView=()=>layersView(box);
+  bindChainage(box,mapped,renderView);
+  const filters=$('#layerPick',box);
+  filters.onclick=e=>{
+    const b=e.target.closest('[data-l]');if(!b)return;
+    LAYER=b.dataset.l;ls.set('aksg.layer',LAYER);renderView();
+    $('#layerPick [aria-pressed="true"]',box)?.focus({preventScroll:true});
+  };
+  if(mapped.length)pkDetail($('#pkDetail',box),mapped);
 }
 
 /* ---- поперечник пути на выбранном пикете ----
    Конструкция у железной дороги по всей длине почти одна и та же — об этом и говорили в чате.
    Поэтому слои рисуем типовые, а цветом показываем состояние наших работ на этом пикете. */
-function pkDetail(box){
-  if(!box)return;
-  if(PKSEL==null){box.innerHTML='<p class="hint">Пикет не выбран.</p>';return}
-  const here=E.KINDS.map(k=>({k,s:atPk(k.id,PKSEL)})).filter(x=>x.s);
-  const st=id=>{const x=here.find(v=>v.k.id===id);return x?x.s:null};
+function pkDetail(box,works){
+  const here=works.filter(w=>coversPk(w,PKSEL));
+  const st=id=>{
+    const group=here.filter(w=>E.workKind(w)===id);
+    if(!group.length)return null;
+    return {level:chainageTone(group),done:group.every(w=>w.status==='done'),
+      progress:Math.round(group.reduce((sum,w)=>sum+w.progress,0)/group.length)};
+  };
   const fill=id=>{const s=st(id);return s?`var(--${s.level})`:'var(--idle-soft)'};
   const op=id=>{const s=st(id);return s?(s.done?.95:0.3+0.6*s.progress/100):1};
   const W=760,H=320;
@@ -930,8 +1177,7 @@ function pkDetail(box){
     return `<text x="${x}" y="${y}" font-size="11" text-anchor="${anchor||'start'}"
       fill="var(--${s?s.level:'mut'})">${esc(text)}${s?' · '+s.progress+' %':' · работ нет'}</text>`};
   box.innerHTML=`
-  <div class="grid k2" style="margin-top:14px">
-    <div class="card" style="margin:0">
+  <section class="card chain-section">
       <h3>Поперечник на ${PK(PKSEL)}</h3>
       <p class="hint">Типовая конструкция пути — по всей длине она почти одна и та же.
         Цвет слоя — состояние наших работ этого вида на выбранном пикете,
@@ -970,18 +1216,7 @@ function pkDetail(box){
         ${lbl(20,38,'zem','земляное полотно')}
         ${lbl(740,268,'isso','водопропуск','end')}
       </svg>
-    </div>
-    <div class="card" style="margin:0">
-      <h3>Что идёт на ${PK(PKSEL)}</h3>
-      ${here.length?here.map(({k,s})=>`<div class="rowline">
-        <div class="grow"><div>${esc(k.name)}</div>
-          <div class="small mut">${s.works.map(w=>esc(w.id+' '+cut(w.name,28))).join(' · ')}</div></div>
-        <div style="min-width:92px"><div class="bar"><i style="--w:${s.progress}%;background:var(--${s.level})"></i></div>
-          <div class="small mut" style="text-align:right">${s.progress} %</div></div></div>`).join('')
-        :'<div class="empty">На этом пикете работ нет</div>'}
-      ${here.length?`<p class="hint" style="margin-top:12px">Двойной клик по отрезку на ленте открывает карточку работы.</p>`:''}
-    </div>
-  </div>`;
+  </section>`;
 }
 
 
@@ -1027,7 +1262,7 @@ function profileView(box){
   const lo=sum.from,hi=sum.to,sp=(hi-lo)||1;
   const pad=Math.max(0.5,(sum.max-sum.min)*0.15)||1;
   const h0=sum.min-pad,h1=sum.max+pad,hs=(h1-h0)||1;
-  const W=1000,L=126,R=18,T=22,PH=190,SH=16,RH=20;
+  const W=1000,L=156,R=32,T=22,PH=190,SH=16,RH=22;
   const rows=['Проектная отметка','Отметка земли','Рабочая отметка','Уклон ‰ / длина','Пикет'];
   const H=T+PH+SH+8+rows.length*RH+10;
   const x=pk=>L+(pk-lo)/sp*(W-L-R);
@@ -1035,7 +1270,7 @@ function profileView(box){
   const base=T+PH;
   /* состояние работ на пикете — то же, что в слоях, но одной полосой */
   const worstAt=pk=>{
-    const ws=S.works.filter(w=>pk>=Math.min(w.pkFrom,w.pkTo)&&pk<=Math.max(w.pkFrom,w.pkTo));
+    const ws=S.works.filter(w=>hasChainage(w)&&pk>=Math.min(w.pkFrom,w.pkTo)&&pk<=Math.max(w.pkFrom,w.pkTo));
     if(!ws.length)return null;
     if(ws.every(w=>w.status==='done'))return'ok';
     return ws.some(w=>calc(w).level==='bad')?'bad':ws.some(w=>calc(w).level==='warn')?'warn':'ok';
@@ -1048,17 +1283,20 @@ function profileView(box){
   }
   const marks=[];
   for(let k=Math.ceil(h0);k<=h1;k++)if((k-Math.ceil(h0))%2===0)marks.push(k);
-  const cell=(i,txt,cls)=>{
-    const a=x(prof[i].pk);
-    return `<text x="${a}" y="${0}" font-size="10" fill="var(--${cls||'ink'})" text-anchor="middle"
-      transform="translate(0,${0})">${esc(txt)}</text>`;
-  };
+  let lastLabel=-Infinity;
+  const profileLabels=prof.filter(r=>{
+    const at=x(r.pk);
+    if(at-lastLabel<49)return false;
+    lastLabel=at;
+    return true;
+  });
   const rowY=n=>base+SH+8+n*RH+14;
 
   box.innerHTML=`<div class="card">${head}
-  <p class="hint">Чёрная линия — земля, красная — проектная. Заливка между ними: зелёная насыпь,
+  <p class="hint">Линия «Земля» — отметки поверхности, красная — проектные отметки. Зелёная заливка — насыпь,
     жёлтая выемка. Полоса под чертежом — состояние наших работ на этом месте.</p>
-  <div class="scroll"><svg viewBox="0 0 ${W} ${H}" style="width:100%;min-width:780px;height:${H}px"
+  <div class="scroll" tabindex="0" role="region" aria-label="График продольного профиля">
+    <svg viewBox="0 0 ${W} ${H}" class="pk-diagram"
       role="img" aria-label="Продольный профиль пути">
     ${marks.map(m=>`<line x1="${L}" y1="${y(m)}" x2="${W-R}" y2="${y(m)}" stroke="var(--line)" opacity=".7"/>
       <text x="${L-6}" y="${y(m)+4}" font-size="10" fill="var(--mut)" text-anchor="end">${m}</text>`).join('')}
@@ -1081,7 +1319,7 @@ function profileView(box){
     <text x="8" y="${base+SH}" font-size="10" fill="var(--mut)">работы</text>
     ${rows.map((r,i)=>`<text x="8" y="${rowY(i)}" font-size="11" fill="var(--mut)">${esc(r)}</text>
       <line x1="${L}" y1="${rowY(i)+5}" x2="${W-R}" y2="${rowY(i)+5}" stroke="var(--line)"/>`).join('')}
-    ${prof.map(r=>{
+    ${profileLabels.map(r=>{
       const w=E.working(r);
       return `<g><title>${PK(r.pk)} · земля ${r.ground!=null?r.ground.toFixed(2):'—'} ·
           проект ${r.design!=null?r.design.toFixed(2):'—'}${w!=null?' · '+(w>0?'насыпь ':'выемка ')+Math.abs(w).toFixed(2)+' м':''}</title>
@@ -1093,13 +1331,16 @@ function profileView(box){
       </g>`}).join('')}
     ${prof.slice(0,-1).map((r,i)=>{
       const n=prof[i+1],s=E.slope(r,n),mx=(x(r.pk)+x(n.pk))/2,len=Math.round((n.pk-r.pk)*100);
-      if(s==null)return'';
+      if(s==null||x(n.pk)-x(r.pk)<46)return'';
       return `<text x="${mx}" y="${rowY(3)-4}" font-size="9" fill="var(--ink)" text-anchor="middle">${s>0?'+':''}${s}</text>
         <text x="${mx}" y="${rowY(3)+6}" font-size="9" fill="var(--mut)" text-anchor="middle">${len} м</text>`;
     }).join('')}
     ${PKSEL!=null&&PKSEL>=lo&&PKSEL<=hi?`<line x1="${x(PKSEL)}" y1="${T}" x2="${x(PKSEL)}" y2="${base+SH}"
       stroke="var(--brand)" stroke-width="2" stroke-dasharray="4 3"/>`:''}
   </svg></div>
+  ${profileLabels.length<prof.length?`<details class="pk-missing"><summary>Все отметки профиля · ${prof.length}</summary>
+    <ul>${prof.map(r=>`<li>${PK(r.pk)} · проект ${r.design?.toFixed(2)??'—'} м · земля ${r.ground?.toFixed(2)??'—'} м ·
+      рабочая отметка ${E.working(r)?.toFixed(2)??'—'} м</li>`).join('')}</ul></details>`:''}
   <div class="legend">
     <span><i style="background:var(--ink)"></i>земля</span>
     <span><i style="background:var(--brand)"></i>проектная линия</span>
@@ -1142,25 +1383,84 @@ function bindProfileUpload(){
 
 /* ---------------- КСГ ---------------- */
 let F={sec:'',lvl:''};
+/* Режим таблицы. «Сроки» — то, к чему все привыкли, и он по умолчанию.
+   «Деньги» и «Ресурсы» появляются, только если они есть в загруженном графике. */
+let ksgMode=ls.get('aksg.ksgmode','time');
+let density=ls.get('aksg.density','cozy');
+const shut=new Set(JSON.parse(ls.get('aksg.shut','[]')||'[]'));
+const hasMoney=()=>S.works.some(w=>w.cost!=null);
+const hasRes=()=>S.works.some(w=>w.peoplePeak||w.machinesPeak||w.contractor||(w.periods||[]).length);
+function applyDensity(){document.body.dataset.density=density==='compact'?'compact':'cozy'}
 function ksg(m){
-  m.innerHTML=`<div class="filters" id="filters"></div><div id="ksgbody"></div>`;
+  applyDensity();
+  if(ksgMode!=='time'&&!(ksgMode==='money'?hasMoney():hasRes()))ksgMode='time';
+  m.innerHTML=`<div class="ksgbar">
+      <div class="ksgtools">
+        ${(hasMoney()||hasRes())?`<div class="seg" id="ksgmode" role="group" aria-label="Что показывать в таблице">
+          <button data-m="time" aria-pressed="${ksgMode==='time'}">Сроки</button>
+          ${hasMoney()?`<button data-m="money" aria-pressed="${ksgMode==='money'}">Деньги</button>`:''}
+          ${hasRes()?`<button data-m="res" aria-pressed="${ksgMode==='res'}">Ресурсы</button>`:''}
+        </div>`:''}
+        <button class="btn sm" id="dens" aria-pressed="${density==='compact'}"
+          title="Плотность строк">${density==='compact'?'Плотно':'Свободно'}</button>
+        <button class="btn sm" id="ksgprint" title="Распечатать таблицу">Печать</button>
+      </div>
+      <div class="filters" id="filters"></div>
+    </div><div id="ksgbody"></div>`;
+  const seg=$('#ksgmode');
+  if(seg)seg.onclick=e=>{const b=e.target.closest('button');if(!b)return;
+    ksgMode=b.dataset.m;ls.set('aksg.ksgmode',ksgMode);ksgX=0;render()};
+  $('#dens').onclick=()=>{density=density==='compact'?'cozy':'compact';
+    ls.set('aksg.density',density);applyDensity();render()};
+  $('#ksgprint').onclick=()=>window.print();
   drawFilters();drawKsg();
 }
 function drawFilters(){
-  const f=[['sec','','Все участки'],...S.sections.map(s=>['sec',s.id,s.name.replace(/\s*\(.*\)/,'')]),
-           ['lvl','bad','Только отклонения'],['lvl','warn','Риск']];
-  $('#filters').innerHTML=f.map(([k,v,t])=>
-    `<button data-k="${k}" data-v="${v}" aria-pressed="${F[k]===v}">${esc(t)}</button>`).join('');
+  if(F.sec&&!S.sections.some(s=>s.id===F.sec))F.sec='';
+  const levels=risksIn(F.sec);
+  const sections=[['','Все участки'],...S.sections.map(s=>[s.id,secShort(s.id)])];
+  const button=(k,v,t)=>`<button data-k="${k}" data-v="${esc(v)}" aria-pressed="${F[k]===v}">${esc(t)}</button>`;
+  $('#filters').innerHTML=`
+    <div class="filters" role="group" aria-label="Участок">${sections.map(([v,t])=>button('sec',v,t)).join('')}</div>
+    <div class="filters ksg-levels" role="group" aria-label="Оценка сроков">
+      ${button('lvl','','Все оценки')}
+      ${button('lvl','warn','Риски · '+levels.warn)}
+      ${button('lvl','bad','Отклонения · '+levels.bad)}
+    </div>`;
   $('#filters').onclick=e=>{const b=e.target.closest('button');if(!b)return;
     F[b.dataset.k]=F[b.dataset.k]===b.dataset.v?'':b.dataset.v;drawFilters();drawKsg()};
+}
+function risksIn(section){
+  const levels={warn:0,bad:0};
+  for(const w of S.works){
+    if(section&&w.section!==section)continue;
+    const level=calc(w).level;
+    if(level in levels)levels[level]++;
+  }
+  return levels;
 }
 const visible=()=>S.works.map(w=>({w,c:calc(w)}))
   .filter(r=>(!F.sec||r.w.section===F.sec)&&(!F.lvl||r.c.level===F.lvl));
 function drawKsg(){
   const rows=visible(),wide=matchMedia('(min-width:1200px)').matches;
+  const levels=F.lvl==='warn'?risksIn(F.sec):null;
+  const otherRisks=levels&&F.sec?risksIn('').warn:0;
   $('#ksgbody').innerHTML=rows.length?(wide?table(rows):cards(rows))
+    :levels&&S.works.length?`<div class="card empty ksg-empty">
+      <b>${F.sec?'На выбранном участке':'В графике'} нет работ с оценкой «Риск» на ${fmt(E.iso(NOW))}.</b>
+      <p class="hint">Просроченные работы и работы с большим отставанием показаны в «Отклонениях».</p>
+      <div class="btnrow">
+        ${levels.bad?`<button class="btn sm" data-show-deviations>Показать отклонения · ${levels.bad}</button>`:''}
+        ${otherRisks?`<button class="btn sm" data-risks-all>Риски по всем участкам · ${otherRisks}</button>`:''}
+        <button class="btn sm" data-reset-ksg>Сбросить фильтры</button>
+      </div>
+    </div>`
     :`<div class="card empty">${S.works.length?'Нет работ по выбранному фильтру'
       :'Работ пока нет. Добавьте первую или загрузите график в разделе «Файлы».'}</div>`;
+  const filterAction=(selector,apply)=>{const b=$(selector);if(b)b.onclick=()=>{apply();drawFilters();drawKsg()}};
+  filterAction('[data-show-deviations]',()=>{F.lvl='bad'});
+  filterAction('[data-risks-all]',()=>{F.sec=''});
+  filterAction('[data-reset-ksg]',()=>{F={sec:'',lvl:''}});
   bindKsg();
 }
 function cards(rows){
@@ -1192,18 +1492,30 @@ function cards(rows){
        <button class="btn" data-edit>${ro?'Подробно':'Детали'}</button></div>
    </div>`).join('')+`</div>`;
 }
+/* Таблица КСГ. Строки сгруппированы так же, как в графике заказчика: этап, внутри —
+   глава сметы, и у каждой группы свой итог. Если сметы нет, группировка привычная,
+   по участкам, и внешне таблица остаётся прежней. */
 function table(rows){
   const ro=RO(),dis=ro?' disabled':'';
   const all=S.works.flatMap(w=>[E.planStartTs(w),E.planEndTs(w),eta(w)]).filter(n=>!isNaN(n));
   all.push(NOW);
   const t0=Math.min.apply(null,all),t1=Math.max.apply(null,all),span=(t1-t0)||1;
   const pos=t=>Math.max(0,Math.min(100,(t-t0)/span*100));
-  return `<div class="card scroll" id="ksgscroll"><div class="froze-hint" id="frozeHint">
-    <b>ID и Работа</b> закреплены слева <span class="sep">·</span> остальные колонки листаются вбок
-    <span class="arr">→</span></div><table class="froze"><thead><tr>
-   <th>ID</th><th>Работа</th><th>Участок</th><th>ПК</th><th>План с</th><th>План по</th><th>Факт %</th>
-   <th>Статус</th><th style="min-width:176px">План / прогноз</th><th>Оценка</th><th></th></tr></thead><tbody>`+
-   rows.map(({w,c})=>{const f=eta(w);return `<tr data-id="${w.id}">
+  const nice=v=>v==null?'':String(Math.round(v*100)/100).replace('.',',');
+
+  const HEAD={
+    time:`<th>ID</th><th>Работа</th><th>Участок</th><th>ПК</th><th class="w-date">План с</th>
+      <th class="w-date">План по</th><th class="num w-pct">Факт %</th><th>Статус</th>
+      <th style="min-width:176px">План / прогноз</th><th>Оценка</th><th></th>`,
+    money:`<th>ID</th><th>Работа</th><th>Ед.</th><th class="num">Объём</th><th class="num">Факт</th>
+      <th class="num w-money">Стоимость</th><th class="num w-money">Освоено</th>
+      <th class="num w-money">Остаток</th><th class="num w-pct">Готово</th><th>Оценка</th><th></th>`,
+    res:`<th>ID</th><th>Работа</th><th>Исполнитель</th><th>Длительность</th>
+      <th class="num">Людей</th><th class="num">Техники</th><th>Периоды</th><th>Окно</th>
+      <th class="num w-pct">Факт %</th><th>Оценка</th><th></th>`
+  };
+  const COLS=11;
+  const cellsTime=({w,c})=>{const f=eta(w);return `
    <td class="mut">${w.id}</td>
    <td><input data-f="name" value="${esc(w.name)}" style="min-width:208px"${dis}></td>
    <td><select data-f="section"${dis}>${S.sections.map(s=>`<option value="${s.id}" ${s.id===w.section?'selected':''}>${esc(s.id)}</option>`).join('')}</select></td>
@@ -1211,19 +1523,78 @@ function table(rows){
      title="Пикет начала: 125+50 — это 125-й пикет и ещё 50 м" style="width:74px;display:inline-block"${dis}>–<input
      data-f="pkTo" value="${E.pkFmt(w.pkTo)}" inputmode="decimal"
      title="Пикет конца" style="width:74px;display:inline-block"${dis}></td>
-   <td><input data-f="planStart" type="date" value="${w.planStart||''}" style="min-width:124px"${dis}></td>
-   <td><input data-f="planEnd" type="date" value="${w.planEnd||''}" style="min-width:124px"${dis}></td>
-   <td><input data-f="progress" type="number" min="0" max="100" value="${w.progress}" style="width:64px"${dis}></td>
+   <td class="w-date"><input data-f="planStart" type="date" value="${w.planStart||''}" style="min-width:124px"${dis}></td>
+   <td class="w-date"><input data-f="planEnd" type="date" value="${w.planEnd||''}" style="min-width:124px"${dis}></td>
+   <td class="num w-pct"><input data-f="progress" type="number" min="0" max="100" value="${w.progress}" style="width:64px;text-align:right"${dis}></td>
    <td><select data-f="status" style="min-width:118px"${dis}>${Object.entries(E.STATUS).map(([k,v])=>`<option value="${k}" ${k===w.status?'selected':''}>${v}</option>`).join('')}</select></td>
-   <td><div class="gantt">
+   <td>${!w.planStart&&!w.planEnd?'<span class="mut">—</span>':`<div class="gantt">
      <div class="pl" style="left:${pos(E.planStartTs(w))}%;width:${Math.max(1,pos(E.planEndTs(w))-pos(E.planStartTs(w)))}%"></div>
      <div class="fc" style="left:${pos(E.planStartTs(w))}%;width:${Math.max(1,pos(Math.max(f,E.planStartTs(w)))-pos(E.planStartTs(w)))}%;background:var(--${w.status==='done'?'ok':c.level})"></div>
      <div class="now" style="left:${pos(NOW)}%"></div></div>
-     <div class="small mut" style="margin-top:3px">прогноз ${fmt(E.iso(f))}</div></td>
+     <div class="small mut" style="margin-top:3px">прогноз ${fmt(E.iso(f))}</div>`}</td>`};
+  const cellsMoney=({w,c})=>`
+   <td class="mut">${w.id}</td>
+   <td style="min-width:260px">${esc(w.name)}${w.steps&&w.steps.length
+     ?`<div class="small mut">шагов ${w.steps.length}</div>`:''}</td>
+   <td class="mut">${esc(w.unit||'')}</td>
+   <td class="num">${nice(w.volume)}</td>
+   <td class="num">${nice(w.fact)}</td>
+   <td class="num w-money">${w.cost!=null?E.money(w.cost):'<span class="mut">—</span>'}</td>
+   <td class="num w-money">${w.costDone!=null?E.money(w.costDone):'<span class="mut">—</span>'}</td>
+   <td class="num w-money">${w.costRest!=null?E.money(w.costRest):'<span class="mut">—</span>'}</td>
+   <td class="num w-pct"><b>${w.progress}%</b>
+     <div class="bar" style="margin-top:4px"><i style="--w:${w.progress}%;background:var(--${w.status==='done'?'ok':c.level})"></i></div></td>`;
+  const cellsRes=({w})=>`
+   <td class="mut">${w.id}</td>
+   <td style="min-width:260px">${esc(w.name)}</td>
+   <td class="small">${esc(w.contractor||'')||'<span class="mut">—</span>'}</td>
+   <td class="small mut">${esc(w.duration||'')}</td>
+   <td class="num">${nice(E.peakResource(w,'people'))}</td>
+   <td class="num">${nice(E.peakResource(w,'machines'))}</td>
+   <td class="small mut">${(w.periods||[]).length
+     ?esc((w.periods||[]).length+' · '+fmt(w.periods[0].from)+' → '+fmt(w.periods[w.periods.length-1].to))
+     :'—'}</td>
+   <td>${w.needsWindow?chip('нужно окно','warn'):'<span class="mut">—</span>'}</td>
+   <td class="num w-pct"><b>${w.progress}%</b></td>`;
+  const body=({w,c})=>(ksgMode==='money'?cellsMoney:ksgMode==='res'?cellsRes:cellsTime)({w,c});
+  const tailCells=({w,c})=>`
    <td>${mark(w,c)}${c.delayDays?`<div class="small mut">+${c.delayDays} дн.</div>`:''}
      ${c.noProof?'<div class="small" style="color:var(--warn)">нет подтверждения</div>':''}</td>
-   <td><button class="btn sm" data-edit>${ro?'Подробно':'Детали'}</button></td></tr>`}).join('')+
-   `</tbody></table></div>`;
+   <td><button class="btn sm" data-edit>${ro?'Подробно':'Детали'}</button></td>`;
+
+  /* итог группы: деньги, если они есть, иначе только готовность и счёт работ */
+  const sumCell=t=>[
+    `${t.done} из ${t.count}`,
+    t.cost!=null?`${E.money(t.costDone)} из ${E.money(t.cost)}`:'',
+    t.people?`${t.people} чел.`:'',t.machines?`${t.machines} ед.`:''
+  ].filter(Boolean).join(' · ');
+  /* название и итог стоят слева, в закреплённой части: таблица широкая, и всё,
+     что уехало вправо, человек просто не увидит */
+  const groupRow=(g,lvl,key)=>`<tr class="g${lvl}${shut.has(key)?' shut':''}" data-fold="${esc(key)}">
+    <td colspan="${COLS}"><button class="fold" type="button" aria-expanded="${!shut.has(key)}"
+        aria-label="Свернуть или развернуть"></button><span class="gname">${esc(g.title)}</span>
+      <b class="gpct">${g.totals.progress}%</b>
+      <span class="mut sum">${esc(sumCell(g.totals))}</span></td></tr>`;
+
+  const byId=new Map(rows.map(r=>[r.w.id,r]));
+  const gr=E.grouped(rows.map(r=>r.w),S.sections);
+  let html='';
+  for(const g of gr.groups){
+    const topKey='g1:'+g.title;
+    if(gr.levels===2)html+=groupRow(g,1,topKey);
+    for(const c of g.children){
+      const key='g2:'+g.title+'/'+c.title;
+      const hidden=shut.has(topKey);
+      html+=`<tbody class="${hidden?'hide':''}">`+groupRow(c,2,key)+
+        c.works.map(w=>{const r=byId.get(w.id);
+          return `<tr data-id="${w.id}" class="${shut.has(key)?'hide':''}">${body(r)}${tailCells(r)}</tr>`}).join('')+
+        '</tbody>';
+    }
+  }
+  return `<div class="card scroll" id="ksgscroll"><div class="froze-hint" id="frozeHint">
+    <b>ID и Работа</b> закреплены слева <span class="sep">·</span> остальные колонки листаются вбок
+    <span class="arr">→</span></div><table class="froze"><thead><tr>
+   ${HEAD[ksgMode]||HEAD.time}</tr></thead>${html}</table></div>`;
 }
 /* пикетаж всегда показываем в привычном виде «ПК 125+50» */
 const PK=v=>E.pkLabel(v), PKR=(a,b)=>E.pkRange(a,b);
@@ -1248,6 +1619,14 @@ function bindKsg(){
   }
   const body=$('#ksgbody');
   body.onclick=e=>{
+    /* свернуть этап или главу: состояние живёт между перерисовками и перезагрузками */
+    const fold=e.target.closest('[data-fold]');
+    if(fold){
+      const k=fold.dataset.fold;
+      shut.has(k)?shut.delete(k):shut.add(k);
+      ls.set('aksg.shut',JSON.stringify([...shut]));
+      return drawKsg();
+    }
     const acc=e.target.closest('[data-accept]'),rej=e.target.closest('[data-reject]');
     if(acc)return decide(+acc.dataset.accept,'accept');
     if(rej)return decide(+rej.dataset.reject,'reject');
@@ -1485,7 +1864,8 @@ function line(m){
       <button data-v="time" aria-pressed="${lineView==='time'}">Время и пикетаж</button>
     </div><div id="linebody"></div>`;
   $('#lv').onclick=e=>{const b=e.target.closest('button');if(!b)return;
-    lineView=b.dataset.v;ls.set('aksg.lineview',lineView);line(m)};
+    lineView=b.dataset.v;ls.set('aksg.lineview',lineView);line(m);
+    $('#lv [aria-pressed="true"]',m)?.focus({preventScroll:true})};
   if(lineView==='time')return timeChainage($('#linebody'));
   if(lineView==='layers')return layersView($('#linebody'));
   if(lineView==='prof')return profileView($('#linebody'));
@@ -1494,74 +1874,72 @@ function line(m){
 /* Диаграмма «время–пикетаж»: по горизонтали путь, по вертикали время.
    Так видно, какие работы сходятся на одном участке в одно время, — по Ганту этого не разглядеть. */
 function timeChainage(box){
-  const ws=S.works.filter(w=>!isNaN(E.planStartTs(w)));
-  if(!ws.length){box.innerHTML='<div class="card empty">Нет работ со сроками</div>';return}
-  const lo=Math.min(...S.sections.map(s=>s.from)),hi=Math.max(...S.sections.map(s=>s.to));
+  const ws=S.works.filter(w=>hasChainage(w)&&(w.planStart||w.planEnd));
+  const omitted=S.works.length-ws.length;
+  if(!ws.length){box.innerHTML='<div class="card empty">Для этой схемы у работы должны быть указаны пикетаж и плановые даты.</div>';return}
+  const {lo,hi}=pkBounds();
   const sp=(hi-lo)||1;
   const t0=Math.min(...ws.map(w=>E.planStartTs(w)),NOW);
   const t1=Math.max(...ws.map(w=>Math.max(E.planEndTs(w),eta(w))),NOW);
   const ts=(t1-t0)||1;
-  const W=1000,H=Math.max(380,Math.min(760,ws.length*26+120)),L=54,R=16,T=28,B=34;
+  const W=1000,H=Math.max(380,Math.min(760,ws.length*26+120)),L=84,R=38,T=28,B=34;
   const x=pk=>L+(pk-lo)/sp*(W-L-R);
   const y=t=>T+(t-t0)/ts*(H-T-B);
   /* отметки месяцев по вертикали */
-  const marks=[];const d=new Date(t0);d.setUTCDate(1);
-  while(d.getTime()<=t1){
-    if(d.getTime()>=t0)marks.push({t:d.getTime(),
-      s:d.toLocaleDateString('ru-RU',{month:'short',year:'2-digit',timeZone:'UTC'})});
-    d.setUTCMonth(d.getUTCMonth()+1);
-  }
-  const step=sp>400?100:sp>150?50:20;
-  const cols=[];for(let v=Math.ceil(lo/step)*step;v<=hi;v+=step)cols.push(v);
+  const marks=monthTicks(t0,t1,Math.floor((H-T-B)/23));
+  const cols=chainageTicks(lo,hi);
   const col=w=>w.status==='done'?'var(--ok)':'var(--'+calc(w).level+')';
   box.innerHTML=`<div class="card">
     <h3>Время и пикетаж</h3>
-    <p class="hint">По горизонтали — путь, по вертикали — время. Каждая полоса это работа: где она идёт
-      и когда. Пересечение полос по горизонтали означает, что работы столкнутся на одном участке.
-      Серая линия — план, цветная — прогноз. Красная горизонталь — отчётная дата.</p>
-    <div class="scroll"><svg viewBox="0 0 ${W} ${H}" style="width:100%;min-width:680px;height:${H}px" role="img"
+    <p class="hint">По горизонтали — пикеты, по вертикали — даты. Серая линия показывает план, цветная — прогноз.
+      Наведите на линию, чтобы узнать работу.</p>
+    ${omitted?`<p class="hint">Работ без пикетажа или плановых дат: ${omitted}. Они доступны в КСГ.</p>`:''}
+    <div class="scroll"><svg viewBox="0 0 ${W} ${H}" class="pk-diagram" role="img"
         aria-label="Диаграмма время-пикетаж">
       ${cols.map(v=>`<line x1="${x(v)}" y1="${T}" x2="${x(v)}" y2="${H-B}" stroke="var(--line)"/>
-        <text x="${x(v)}" y="${H-B+18}" font-size="11" fill="var(--mut)" text-anchor="middle">${PK(v)}</text>`).join('')}
+        <text x="${x(v)}" y="${H-B+18}" font-size="11" fill="var(--mut)" text-anchor="${v===hi?'end':'middle'}">${PK(v)}</text>`).join('')}
       ${marks.map(k=>`<line x1="${L}" y1="${y(k.t)}" x2="${W-R}" y2="${y(k.t)}" stroke="var(--line)"/>
-        <text x="6" y="${y(k.t)+4}" font-size="11" fill="var(--mut)">${esc(k.s)}</text>`).join('')}
+        <text x="${L-9}" y="${y(k.t)+4}" font-size="11" text-anchor="end" fill="var(--mut)">${esc(k.s)}</text>`).join('')}
       ${ws.map(w=>{
         const a=E.planStartTs(w),b=E.planEndTs(w),f=eta(w);
-        const x1=x(w.pkFrom),x2=x(Math.max(w.pkTo,w.pkFrom+sp*0.004));
+        const x1=x(Math.min(w.pkFrom,w.pkTo)),x2=x(Math.max(w.pkFrom,w.pkTo));
         return `<g><title>${esc(w.name)} · ${PKR(w.pkFrom,w.pkTo)} · план ${fmt(w.planStart)} → ${fmt(w.planEnd)} · ${w.progress}%</title>
           <line x1="${x1}" y1="${y(a)}" x2="${x2}" y2="${y(b)}" stroke="var(--idle)" stroke-width="5"
             stroke-linecap="round" opacity=".6"/>
           <line class="draw" pathLength="1" x1="${x1}" y1="${y(a)}" x2="${x2}" y2="${y(Math.max(f,a))}" stroke="${col(w)}" stroke-width="3"
             stroke-linecap="round"/>
           <circle cx="${x1}" cy="${y(a)}" r="3.5" fill="${col(w)}"/></g>`}).join('')}
-      <line x1="${L}" y1="${y(NOW)}" x2="${W-R}" y2="${y(NOW)}" stroke="var(--brand)" stroke-width="2"/>
-      <text x="${W-R}" y="${y(NOW)-5}" font-size="11" fill="var(--brand)" text-anchor="end">сегодня</text>
+      <line x1="${L}" y1="${y(NOW)}" x2="${W-R}" y2="${y(NOW)}" stroke="var(--brand)" stroke-width="2"
+        stroke-dasharray="4 3"/>
     </svg></div>
+    <div class="legend"><span><i class="dash" style="color:var(--brand)"></i>Отчётная дата ${fmt(E.iso(NOW))}</span></div>
     <p class="hint">Идея взята из Trimble TILOS — отраслевого стандарта для линейных объектов:
       дорог, тоннелей и железных дорог.</p>
   </div>`;
 }
 function drawRails(box){
-  const m=box;
-  const lo=Math.min(...S.sections.map(s=>s.from)),hi=Math.max(...S.sections.map(s=>s.to));
-  const sp=(hi-lo)||1,p=v=>(v-lo)/sp*100,step=sp>400?100:sp>150?50:20;
-  m.innerHTML=`<div class="card">
-   <h3>Линейная схема объекта · ${PKR(lo,hi)}</h3>
-   <p class="hint">Каждая полоса — работа на своём участке пути. Цвет показывает оценку, затемнение внутри — выполненный объём.</p>
-   ${S.sections.map(s=>{const ws=S.works.filter(w=>w.section===s.id);
-     return `<div class="rowline" style="border:0;padding:18px 0 6px"><h2 class="grow">${esc(s.name)}</h2>
-       ${RO()?'':`<button class="btn sm" data-sec="${s.id}">Изменить</button>`}</div><div class="railbox">`+
-     (ws.length?ws.map(w=>{const c=calc(w);
-       return `<div class="railrow">
-         <div class="small"><div>${esc(w.name)}</div><div class="mut">${PKR(w.pkFrom,w.pkTo)}</div></div>
-         <div class="rail"><div class="seg" style="left:${p(w.pkFrom)}%;width:${Math.max(1.5,p(w.pkTo)-p(w.pkFrom))}%;background:var(--${w.status==='plan'?'idle':w.status==='done'?'ok':c.level})">
-           <i style="--w:${w.progress}%"></i><span style="position:relative">${w.progress}%</span></div></div></div>`}).join('')
-       :'<div class="empty">На участке нет работ</div>')+`</div>`}).join('')}
-   <div class="railrow" style="margin-top:4px"><div></div><div class="scaleline">
-     ${Array.from({length:Math.floor(sp/step)+1},(_,i)=>lo+i*step).map(v=>`<span style="left:${Math.min(98,p(v))}%">${PK(v)}</span>`).join('')}
-   </div></div></div>`;
-  m.onclick=e=>{const b=e.target.closest('[data-sec]');
-    if(b)editSection(S.sections.find(s=>s.id===b.dataset.sec))};
+  const mapped=S.works.filter(hasChainage),unmapped=S.works.filter(w=>!hasChainage(w));
+  const unmappedOpen=$('.chain-unmapped',box)?.open;
+  const sectionsOpen=$('.chain-sections',box)?.open;
+  if(mapped.length)PKSEL=nearestWorkPk(mapped,PKSEL);
+  box.innerHTML=`
+    <div class="card chain-scheme-head">
+      <div><h3>Линейная схема объекта</h3>
+        <p class="hint">Где выполняются работы и сколько уже сделано. Выберите отметку на линии, чтобы открыть список.</p></div>
+      <dl class="chain-scheme-counts">
+        <div><dd>${mapped.length}</dd><dt>с пикетажем</dt></div>
+        <div><dd>${unmapped.length}</dd><dt>без пикетажа</dt></div>
+      </dl>
+    </div>
+    ${mapped.length?`<div class="chain-layout">${chainageMap(mapped)}${chainageSelection(mapped)}</div>`:
+      '<div class="card"><p class="hint">На схеме пока нет точек. Координаты можно указать в карточке работы.</p></div>'}
+    ${chainageUnmapped(unmapped,!mapped.length||unmappedOpen)}
+    ${RO()?'':`<details class="card chain-sections"${sectionsOpen?' open':''}>
+      <summary>Участки объекта <span>${S.sections.length}</span></summary>
+      ${S.sections.map(s=>`<div class="rowline"><span class="grow">${esc(s.name)}</span>
+        <button type="button" class="btn sm" data-chain-section="${esc(s.id)}" aria-label="Изменить участок ${esc(s.name)}">Изменить</button></div>`).join('')}
+    </details>`}`;
+  bindChainage(box,mapped,()=>drawRails(box));
 }
 
 /* ---------------- подтверждения ---------------- */
@@ -1744,9 +2122,11 @@ function io(m){
     </div>
     <div class="card"><h3>Загрузить график работ</h3>
       <p class="hint">Понимает настоящий «График производства работ» заказчика: шапку согласования, разделы,
-        недельную сетку по месяцам и клетки вида «200/400». Сроки работ берутся из сетки, процент —
-        из проектного объёма и выполнения. Обычная таблица с заголовками «Работа», «Участок», «План с»,
-        «План по», «Факт %» тоже подойдёт.</p>
+        сетку по месяцам — и недельную, и декадную (I, II, III декада), — и клетки вида «200/400».
+        Сроки работ берутся из сетки, процент — из проектного объёма и выполнения. Из декадного графика
+        дополнительно читаются договорная стоимость и остаток, этапы и главы сметы, состав работы
+        по шагам и потребность в людях и технике. Обычная таблица с заголовками «Работа», «Участок»,
+        «План с», «План по», «Факт %» тоже подойдёт.</p>
       <div class="btnrow" style="margin:12px 0">
         <label class="btn">Выбрать файл .xlsx или .csv<input type="file" id="xl" accept=".xlsx,.xls,.csv" class="hide" ${ro?'disabled':''}></label>
       </div>
@@ -1810,15 +2190,36 @@ function io(m){
         meta:{weeks:0,dated:probe.works.filter(w=>w.planStart&&w.planEnd).length,period:null}},f.name,out);
     }catch(err){out.innerHTML=`<div class="note">Не вышло разобрать файл: ${esc(err.message)}</div>`}
   };
+  /* В графике ДКСС, кроме сроков, приходят деньги, место в смете и потребность
+     в людях и технике. Показываем это сразу: человек должен видеть, что файл разобран
+     целиком, а не наполовину. */
+  function impExtra(p){
+    const w=p.works,m=p.meta||{},t=p.totals||{};
+    const money=w.reduce((a,x)=>a+(x.cost||0),0);
+    const out=[];
+    if(t.contract!=null)out.push(`Договор ${E.money(t.contract)}`+
+      (t.done!=null?`, выполнено ${E.money(t.done)}`:'')+(t.rest!=null?`, остаток ${E.money(t.rest)}`:''));
+    else if(money)out.push(`Стоимость работ ${E.money(money)}`);
+    if(m.stages&&m.stages.length)out.push(`этапов ${m.stages.length}`);
+    if(m.chapters&&m.chapters.length)out.push(`глав сметы ${m.chapters.length}`);
+    if(m.steps)out.push(`шагов внутри работ ${m.steps}`);
+    const people=Math.max(0,...(p.demand?.people||[]).map(x=>x.n));
+    const mach=Math.max(0,...(p.demand?.machines||[]).map(x=>x.n));
+    if(people||mach)out.push(`пик по сводке Excel: ${people} чел., ${mach} ед. техники`);
+    if(m.windows)out.push(`работ с технологическим «окном» ${m.windows}`);
+    if(!out.length)return '';
+    return `<div class="small" style="margin-top:6px">Кроме сроков: ${esc(out.join(' · '))}.</div>`;
+  }
   function preview(p,fileName,out){
     const w=p.works,sec=p.sections;
     out.innerHTML=`
       <div class="note ok"><div><b>Разобрал «${esc(fileName)}».</b>
         Разделов: ${sec.length}, работ: ${w.length}${p.year?`, год графика: ${p.year}`:''}.
-        ${p.meta.period?`Сроки с ${fmt(p.meta.period.from)} по ${fmt(p.meta.period.to)}, из недельной сетки — ${p.meta.dated} работ.`
+        ${p.meta.period?`Сроки с ${fmt(p.meta.period.from)} по ${fmt(p.meta.period.to)}, из ${p.meta.grid==='декады'?'декадной':'недельной'} сетки — ${p.meta.dated} работ.`
           :'Сроки в файле не найдены — проставьте их вручную.'}
+        ${impExtra(p)}
         ${p.meta.headerRow?`<div class="small mut" style="margin-top:6px">Как разобран файл: заголовки в строке ${p.meta.headerRow},
-          недельных колонок ${p.meta.weeks}. Если структура файла другая — разбор это покажет, и строки без
+          сетка — ${p.meta.grid==='декады'?p.meta.decades+' декад':(p.meta.weeks||0)+' недельных колонок'}. Если структура файла другая — разбор это покажет, и строки без
           распознанных колонок просто не попадут в список выше.</div>`:''}</div></div>
       <div class="scroll" style="margin:12px 0"><table style="min-width:640px"><thead><tr>
         <th>Работа</th><th>Раздел</th><th>План</th><th>Факт</th></tr></thead><tbody>
@@ -1836,27 +2237,63 @@ function io(m){
         <button class="btn pri" id="applyAdd">Добавить к текущим</button>
         <button class="btn bad" id="applyRep">Заменить весь график</button>
         <button class="btn" id="applyNo">Отмена</button></div>`;
-    const apply=mode=>{
+    const apply=async mode=>{
       if(mode==='replace'&&!confirm('Заменить весь график? Текущие работы, участки и подтверждения удалятся.'))return;
-      if(mode==='replace'){S.works=[];S.evidence=[];S.sections=[]}
-      const map={};
-      for(const s of sec){
-        let ex=S.sections.find(o=>o.name===s.name);
-        if(!ex){ex={id:'S'+(S.sections.length+1),name:s.name,from:s.from,to:s.to};S.sections.push(ex)}
-        map[s.id]=ex.id;
+      const notice=document.createElement('p');
+      notice.setAttribute('role','status');
+      notice.className='hint';
+      out.querySelector('[role=status]')?.remove();
+      out.append(notice);
+      if(!navigator.onLine||pushing){
+        notice.textContent='Для импорта нужно подключение и завершение текущего сохранения.';
+        return;
       }
-      let n=Math.max(0,...S.works.map(x=>+String(x.id).slice(1)||0));
-      for(const x of w){
-        const id='W'+(++n);
-        const nw=E.newWork(id,x.name,map[x.section]||S.sections[0].id,x.pkFrom,x.pkTo,
-          x.planStart||$('#today').value,x.planEnd||x.planStart||$('#today').value,
-          x.progress,x.status,'excel','',x.note);
-        nw.updatedAt=nowIso();
-        S.works.push(nw);pending.add(id);
+      const ui=$('#app');ui.inert=true;
+      notice.textContent='Сохраняю график…';
+      try{
+        if(dirty||fileQueue.size)await push(true);
+        if(dirty||fileQueue.size)throw new Error('Сначала нужно отправить текущие правки.');
+        pushing=true;
+        const replace=mode==='replace';
+        const sections=replace?[]:[...S.sections];
+        const map=new Map();
+        let nextSection=Math.max(0,...sections.map(s=>+s.id.slice(1)||0));
+        for(const section of sec){
+          const existing=sections.find(s=>s.name===section.name);
+          const id=existing?.id||'S'+(++nextSection);
+          if(!existing)sections.push({id,name:section.name,from:section.from,to:section.to});
+          map.set(section.id,id);
+        }
+        const importCode=crypto.randomUUID().slice(0,8);
+        const imported=w.map((work,index)=>({
+          ...work,id:'W-'+importCode+'-'+String(index+1).padStart(String(w.length).length,'0'),
+          section:map.get(work.section)||sections[0]?.id,
+          planStart:work.planStart||null,planEnd:work.planEnd||null,
+          source:'excel',dep:'',history:[]
+        }));
+        const sourceSchedule=replace||!S.works.length?E.scheduleSourceFromImport(p,fileName):S.sourceSchedule;
+        const next={sections,works:replace?imported:[...S.works,...imported],
+          evidence:replace?[]:S.evidence,sourceSchedule};
+        const response=await fetch('/api/state',{method:'PUT',headers:{'content-type':'application/json'},
+          body:JSON.stringify({rev:REV,...next}),signal:AbortSignal.timeout(20000)});
+        const result=await response.json();
+        if(response.status===409){
+          await pull();
+          throw new Error('График изменился на сервере. Данные обновлены, проверьте режим импорта и повторите.');
+        }
+        if(!response.ok)throw new Error(result.error||'Сервер не сохранил график.');
+        S={...S,...next,pending:replace?[]:S.pending};REV=result.rev;savedAt=Date.now();
+        if(replace)sourceMonth='';
+        cacheLocal();
+        await pull();
+        render();
+        $('#xres').innerHTML=`<div class="note ok"><div>График сохранён. Загружено работ: ${w.length}.
+          <a href="#dash">Открыть дашборд</a> · <a href="#ksg">Открыть КСГ</a></div></div>`;
+      }catch(error){
+        notice.textContent='Импорт не завершён. '+error.message;
+      }finally{
+        pushing=false;ui.inert=false;stamp();
       }
-      touch();render();
-      out.innerHTML=`<div class="note ok"><div>Готово: добавлено работ — ${w.length}, участков — ${sec.length}.
-        ${navigator.onLine?'Данные уходят на сервер.':'Связи нет — всё сохранено в устройстве и уйдёт позже.'}</div></div>`;
     };
     $('#applyAdd').onclick=()=>apply('add');
     $('#applyRep').onclick=()=>apply('replace');
@@ -1904,8 +2341,9 @@ function report(m){
 
   m.innerHTML=`
   <div class="btnrow noprint" style="margin-bottom:4px">
+    <a class="btn" href="#dash">← Дашборд</a>
     <button class="btn pri" id="doprint">Печать или PDF</button>
-    <a class="btn" href="#dash">Закрыть отчёт</a>
+    <a class="btn" href="#report-simple">Отчёт простым языком</a>
     <span class="hint" style="align-self:center">В окне печати выберите «Сохранить как PDF» — получится файл для заказчика.</span>
   </div>
 
@@ -2030,9 +2468,9 @@ function reportPlain(m){
     return`идёт по плану, сделано ${w.progress} %`};
   m.innerHTML=`
   <div class="btnrow noprint" style="margin-bottom:4px">
+    <a class="btn" href="#dash">← Дашборд</a>
     <button class="btn pri" id="doprint">Печать или PDF</button>
     <a class="btn" href="#report">Технический отчёт</a>
-    <a class="btn" href="#dash">Закрыть</a>
     <span class="hint" style="align-self:center">В окне печати выберите «Сохранить как PDF».</span>
   </div>
   <div class="card report">

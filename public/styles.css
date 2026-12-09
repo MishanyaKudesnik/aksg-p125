@@ -30,7 +30,13 @@
 *{box-sizing:border-box}
 html,body{height:100%}
 body{margin:0;background:var(--bg);color:var(--ink);
-  font:15px/1.45 "Inter","Helvetica Neue",-apple-system,Segoe UI,Roboto,sans-serif;-webkit-text-size-adjust:100%}
+  font:15px/1.45 "Inter","Helvetica Neue",-apple-system,Segoe UI,Roboto,sans-serif;-webkit-text-size-adjust:100%;
+  /* цифры одной ширины: проценты, даты и суммы в колонке стоят друг под другом,
+     а строка не дёргается, пока в неё печатают */
+  font-variant-numeric:tabular-nums;font-feature-settings:"tnum" 1}
+/* плотность таблицы: в поле нужен крупный тап, на проекторе — больше строк на экран */
+body[data-density="compact"]{--row-pad:4px 8px;--row-font:13px;--row-input:30px}
+body{--row-pad:8px 10px;--row-font:14px;--row-input:36px}
 h1{font:600 21px/28px inherit;margin:0}
 h2{font:600 17px/24px inherit;margin:0}
 h3{font:600 15px/22px inherit;margin:0}
@@ -126,6 +132,23 @@ main{padding:var(--s20) var(--s24) 48px;display:flex;flex-direction:column;gap:v
 .rowline[data-go]{cursor:pointer;border-radius:var(--r8)}
 @media(hover:hover){.rowline[data-go]:hover{background:var(--soft)}}
 .hint{color:var(--mut);font-size:13px;line-height:18px;margin:0}
+.cascade-grid{align-items:start}
+.cascade-empty{display:flex;align-items:center;gap:8px 14px;flex-wrap:wrap}
+.cascade-empty h3{margin:0}
+.cascade-empty .hint{flex:1 1 270px}
+.source-overview{min-width:0}
+.source-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.source-heading>div{min-width:0;overflow-wrap:anywhere}
+.source-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:10px;margin:14px 0}
+.source-kpis>div{background:var(--soft);border-radius:var(--r8);padding:10px 12px}
+.source-kpis dt{color:var(--mut);font-size:13px}
+.source-kpis dd{margin:4px 0 0;font-weight:700;font-variant-numeric:tabular-nums}
+.source-overview .scroll,.source-details .scroll{margin-top:12px}
+.source-table{min-width:0}
+.source-table th,.source-table td{padding:9px 10px}
+.source-table thead th:not(:first-child),.source-table td{text-align:right;white-space:nowrap}
+.source-details{margin-top:12px}
+.source-details summary{cursor:pointer;font-weight:600}
 .empty{color:var(--mut);padding:20px 0;text-align:center}
 .note{display:flex;gap:10px;align-items:flex-start;padding:12px 14px;border-radius:var(--r12);
   background:var(--brand-soft);border:1px solid color-mix(in srgb,var(--brand) 25%,transparent);font-size:14px}
@@ -160,7 +183,30 @@ input[type=range]{flex:1;min-width:80px;accent-color:var(--brand);height:var(--t
 /* таблица */
 .scroll{overflow-x:auto;-webkit-overflow-scrolling:touch}
 table{width:100%;border-collapse:collapse;min-width:980px}
-th,td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:middle;font-size:14px}
+th,td{padding:var(--row-pad);border-bottom:1px solid var(--line);text-align:left;vertical-align:middle;
+  font-size:var(--row-font)}
+/* числа — по правому краю: разряды встают друг под друга и сравниваются взглядом */
+th.num,td.num{text-align:right;white-space:nowrap}
+td.num b,td.num .val{font-variant-numeric:tabular-nums}
+/* ширины, чтобы колонки не «дышали» при вводе */
+th.w-pct,td.w-pct{width:84px}
+th.w-date,td.w-date{width:132px}
+th.w-money,td.w-money{width:124px}
+/* строка-группа: этап и глава сметы читаются как в самом графике заказчика */
+tr.g1>td,tr.g2>td{background:var(--soft);font-weight:650;border-bottom:1px solid var(--line)}
+tr.g1>td{font-size:calc(var(--row-font) + 1px);
+  background:color-mix(in srgb,var(--brand) 8%,var(--card));color:var(--ink)}
+tr.g2>td{background:color-mix(in srgb,var(--idle) 12%,var(--card))}
+tr.g1>td .sum,tr.g2>td .sum{font-weight:400;white-space:nowrap;color:var(--mut);margin-left:12px}
+tr.g1>td .gname,tr.g2>td .gname{margin-right:12px}
+tr.g1>td .gpct,tr.g2>td .gpct{font-variant-numeric:tabular-nums}
+/* содержимое строки-группы держится слева, в закреплённой зоне таблицы */
+tr.g1>td,tr.g2>td{position:sticky;left:0}
+tr.g1>td .mut,tr.g2>td .mut{font-weight:400}
+tr.g1 .fold,tr.g2 .fold{background:none;border:0;cursor:pointer;color:inherit;font:inherit;
+  padding:0 6px 0 0;min-height:auto}
+tr.g1 .fold:before,tr.g2 .fold:before{content:"▾";display:inline-block;transition:transform .15s}
+tr.g1.shut .fold:before,tr.g2.shut .fold:before{transform:rotate(-90deg)}
 th{font:600 12px/16px inherit;color:var(--mut);white-space:nowrap;text-transform:uppercase;letter-spacing:.3px}
 tbody tr:last-child td{border-bottom:0}
 th:nth-child(-n+2),td:nth-child(-n+2){position:sticky;background:var(--card);z-index:1}
@@ -169,7 +215,7 @@ th:first-child,td:first-child{left:0}
    жёсткое значение оставляло щель, сквозь которую лезли подвижные колонки */
 th:nth-child(2),td:nth-child(2){left:var(--fz1,62px)}
 td .gantt+div{white-space:nowrap}
-td input,td select{width:100%;min-height:36px;border:1px solid transparent;border-radius:6px;
+td input,td select{width:100%;min-height:var(--row-input);border:1px solid transparent;border-radius:6px;
   background:transparent;color:inherit;font:inherit;padding:4px 6px}
 td input:focus,td select:focus{outline:2px solid var(--brand);outline-offset:-2px}
 @media(hover:hover){td input:hover:not(:disabled),td select:hover:not(:disabled){border-color:var(--line)}}
@@ -180,14 +226,77 @@ td input:disabled,td select:disabled{opacity:1;color:var(--ink);-webkit-text-fil
 .gantt .now{position:absolute;top:0;bottom:0;width:2px;background:var(--brand)}
 
 /* пикетаж */
-.railbox{display:flex;flex-direction:column;gap:6px;margin-top:var(--s12)}
-.railrow{display:grid;grid-template-columns:minmax(150px,230px) 1fr;gap:var(--s12);align-items:center}
-.rail{position:relative;height:26px;border-radius:6px;background:var(--idle-soft)}
-.rail .seg{position:absolute;inset-block:0;border-radius:6px;display:flex;align-items:center;
-  padding:0 8px;color:#fff;font:600 12px/1 inherit;overflow:hidden}
-.rail .seg i{position:absolute;left:0;top:0;bottom:0;background:rgba(0,0,0,.28)}
-.scaleline{position:relative;height:18px}
-.scaleline span{position:absolute;transform:translateX(-50%);font-size:11px;color:var(--mut);white-space:nowrap}
+.chain-layout{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);align-items:start;gap:var(--s12);margin-top:var(--s12)}
+.chain-layout>.card,.chain-section,.chain-unplaced{min-width:0}
+.chain-map{container-type:inline-size}
+.chain-view-heading,.chain-map-head,.chain-scheme-head,.chain-selected-head{display:flex;align-items:center;justify-content:space-between;
+  gap:8px 14px;flex-wrap:wrap}
+.chain-map-head .field{min-height:44px}
+.chain-map-head .field select{font-size:14px;font-weight:600;line-height:1.35}
+.chain-view-heading{margin-top:var(--s16)}
+.chain-layer-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,152px),1fr));gap:8px}
+.chain-layer{background:var(--soft);border:1px solid var(--line);border-radius:var(--r8);text-align:left;color:var(--ink);
+  font:inherit;padding:9px 11px;cursor:pointer;line-height:1.35}
+.chain-layer[aria-pressed=true]{border-color:var(--brand);background:var(--brand-soft);box-shadow:inset 0 0 0 1px var(--brand)}
+.chain-layer:hover,.chain-work:hover{border-color:var(--brand)}
+.chain-layer small,.chain-work small{display:block;color:var(--mut);font-size:12px;margin-top:4px}
+.chain-map-scale{padding:22px 18px 0}
+.chain-track{height:64px;position:relative;cursor:pointer}
+.chain-rails{position:absolute;inset:23px 0 auto;height:18px;border-block:2px solid var(--mut);
+  background:repeating-linear-gradient(90deg,transparent 0 10px,var(--line) 10px 13px,transparent 13px 15px)}
+.chain-range-strip i{position:absolute;top:11px;height:5px;border-radius:4px;background:currentColor}
+.chain-pin,.chain-between{position:absolute;left:var(--pk-x);top:32px;transform:translate(-50%,-50%);z-index:1}
+.chain-pin{width:44px;height:44px;border:0;border-radius:50%;background:none;cursor:pointer}
+.chain-pin::after,.chain-between{width:12px;height:12px;background:currentColor;border:2px solid var(--card);border-radius:50%}
+.chain-pin::after{content:'';position:absolute;inset:50% auto auto 50%;transform:translate(-50%,-50%)}
+.chain-pin[aria-pressed=true],.chain-pin:hover,.chain-pin:focus-visible{z-index:2}
+.chain-pin[aria-pressed=true]::after,.chain-between{box-shadow:0 0 0 2px var(--brand),0 0 0 5px var(--card)}
+.chain-between{color:var(--brand)}
+.chain-pin-label{position:absolute;bottom:calc(100% - 2px);left:50%;transform:translateX(-50%);
+  font-size:11px;color:var(--ink);white-space:nowrap}
+.chain-pin[aria-pressed=true] .chain-pin-label{color:var(--brand);font-weight:700}
+.chain-scale-labels{height:18px;position:relative;margin-top:-3px}
+.chain-scale-labels span{position:absolute;left:var(--pk-x);transform:translateX(-50%);font-size:11px;color:var(--mut);white-space:nowrap}
+.chain-scale-labels .chain-first{transform:none}
+.chain-scale-labels .chain-last{transform:translateX(-100%)}
+.chain-map-guide{margin-top:9px}
+.chain-work-list{display:grid;gap:6px;margin-top:8px}
+.chain-work{display:grid;grid-template-columns:minmax(0,1fr) auto auto auto;gap:8px;align-items:center;
+  width:100%;text-align:left;font:inherit;color:var(--ink);background:var(--soft);border:1px solid var(--line);
+  border-radius:var(--r8);padding:9px 10px;cursor:pointer}
+.chain-work-copy{overflow-wrap:anywhere}
+.chain-work-copy b{font-weight:550}
+.chain-work-fact{text-align:right;white-space:nowrap}
+.chain-work-fact small{margin-top:1px}
+.chain-work-arrow{font-size:20px;line-height:1;color:var(--mut)}
+.chain-work .chip{font-size:11px;padding:3px 6px}
+.chain-section,.chain-unmapped,.chain-unplaced,.chain-sections{margin-top:var(--s12)}
+.chain-section svg{display:block}
+.chain-unmapped summary,.chain-sections summary{cursor:pointer;font-weight:600}
+.chain-unmapped summary span,.chain-sections summary span{margin-left:4px;color:var(--mut);font-weight:400}
+.chain-unmapped[open]>.hint{margin-top:8px}
+.chain-unplaced .chain-work-list,.chain-unmapped .chain-work-list{max-height:420px;overflow:auto;padding-right:2px}
+.chain-scheme-head h3{margin:0 0 5px}
+.chain-scheme-counts{display:flex;gap:var(--s16);margin:0}
+.chain-scheme-counts div{min-width:76px;border-left:1px solid var(--line);padding-left:12px}
+.chain-scheme-counts dt{font-size:12px;color:var(--mut)}
+.chain-scheme-counts dd{margin:0;font-size:21px;font-weight:650;font-variant-numeric:tabular-nums}
+.chain-section .hint{max-width:760px}
+@media(max-width:850px){.chain-layout{grid-template-columns:1fr}}
+@container (max-width:390px){.chain-scale-labels span:not(.chain-first):not(.chain-last){display:none}}
+@media(max-width:480px){
+  .chain-layer-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .chain-work{grid-template-columns:minmax(0,1fr) auto auto}
+  .chain-work .chip{grid-row:2;grid-column:1;justify-self:start}
+  .chain-work-arrow{grid-column:3;grid-row:1}
+}
+.pk-diagram,.gantt-diagram,.section-diagram{display:block;width:100%;height:auto}
+.pk-diagram,.gantt-diagram{min-width:920px}
+.section-diagram{min-width:var(--section-width)}
+.pk-missing{margin-top:10px;font-size:13px;color:var(--mut)}
+.pk-missing summary{cursor:pointer;color:var(--ink)}
+.pk-missing ul{margin:6px 0;padding-left:22px}
+.gantt-modes{margin:8px 0 4px}
 
 /* панель */
 dialog{border:0;padding:0;background:transparent;color:var(--ink);max-width:none;max-height:none}
@@ -305,8 +414,6 @@ code{background:var(--soft);padding:2px 6px;border-radius:6px;font:600 13px/1.4 
   /* полосы дотягиваются до своего значения, как будто заполняются на глазах */
   .bar i{animation:aksg-grow .8s cubic-bezier(.22,1,.36,1) both}
   @keyframes aksg-grow{from{width:0}to{width:var(--w,0)}}
-  .rail .seg i{animation:aksg-grow .9s cubic-bezier(.22,1,.36,1) both}
-  .rail .seg{animation:aksg-seg .5s cubic-bezier(.22,1,.36,1) both}
   @keyframes aksg-seg{from{opacity:0;transform:scaleX(.6);transform-origin:left}to{opacity:1;transform:none}}
 
   /* линии диаграммы время–пикетаж прочерчиваются слева направо */
@@ -387,7 +494,7 @@ table.froze th:last-child,table.froze td:last-child{padding-right:18px}
 .legend i.arrow::after{content:"";position:absolute;right:-1px;top:-2px;width:4px;height:4px;
   border-radius:50%;background:var(--mut)}
 @media (prefers-reduced-motion: no-preference){
-  /* столбцы и полосы Гантта разворачиваются из нуля — видно, что это живые данные */
+  /* столбцы и полосы Ганта разворачиваются из нуля — видно, что это живые данные */
   svg .grow,svg .growL,svg .growY{animation:aksg-svg-grow .7s cubic-bezier(.22,1,.36,1) both;
     transform-box:fill-box}
   svg .grow{transform-origin:left center}
@@ -399,4 +506,33 @@ table.froze th:last-child,table.froze td:last-child{padding-right:18px}
 @media print{
   .legend{color:#333}
   svg .grow,svg .growL,svg .growY,svg .draw{animation:none!important;stroke-dashoffset:0!important}
+}
+
+/* ---------- панель над таблицей КСГ ---------- */
+.ksgbar{margin-bottom:var(--s12)}
+.ksgbar .filters{margin:0}
+.ksgbar #filters{display:grid;gap:8px}
+.ksgbar .ksg-levels{border-top:1px solid var(--line);padding-top:8px}
+.ksg-empty .btnrow{justify-content:center;margin-top:8px}
+.ksgtools{display:flex;gap:var(--s8);align-items:center;flex-wrap:wrap;
+  justify-content:flex-end;margin-bottom:var(--s8)}
+.seg{display:flex;gap:2px;background:var(--soft);padding:3px;border-radius:10px}
+.seg button{border:0;background:transparent;color:var(--mut);cursor:pointer;
+  padding:7px 14px;border-radius:8px;font:600 13px/1 inherit;min-height:34px}
+.seg button[aria-pressed="true"]{background:var(--card);color:var(--ink);box-shadow:var(--shadow)}
+.seg button:focus-visible{outline:2px solid var(--brand);outline-offset:1px}
+
+/* ---------- печать таблицы КСГ ---------- */
+@media print{
+  .nav,.ksgtools,.filters,.froze-hint,header .state,header .btn,#bell,.btnrow{display:none!important}
+  .app{display:block}
+  .card.scroll{overflow:visible;border:0;padding:0;box-shadow:none}
+  table{min-width:0;width:100%;font-size:9.5pt}
+  th,td{padding:3px 5px;border-bottom:1px solid #999}
+  thead{display:table-header-group}            /* шапка повторяется на каждом листе */
+  tr{break-inside:avoid}
+  tr.g1>td,tr.g2>td{background:#eee!important;color:#000!important}
+  td input,td select{border:0;padding:0;background:transparent;-webkit-appearance:none;appearance:none}
+  .gantt{display:none}
+  @page{size:A4 landscape;margin:10mm}
 }

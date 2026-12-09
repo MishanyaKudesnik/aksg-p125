@@ -15,6 +15,7 @@ const MIME={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=u
   '.css':'text/css; charset=utf-8','.json':'application/json; charset=utf-8',
   '.webmanifest':'application/manifest+json; charset=utf-8','.svg':'image/svg+xml','.ico':'image/x-icon'};
 const PORT=+process.env.PORT||3000;
+const HOST=process.env.HOST||'127.0.0.1';
 
 const server=http.createServer(async(req,res)=>{
   const url=new URL(req.url,'http://localhost');
@@ -40,8 +41,8 @@ const server=http.createServer(async(req,res)=>{
   res.writeHead(200,{'content-type':MIME[path.extname(file)]||'application/octet-stream','cache-control':'no-cache'});
   fs.createReadStream(file).pipe(res);
 });
-server.listen(PORT,()=>{
+server.listen(PORT,HOST,()=>{
   const db=(process.env.DATABASE_URL||process.env.POSTGRES_URL||'').replace(/:[^:@/]*@/,':***@');
-  console.log('АКСГ: http://localhost:'+PORT);
+  console.log('АКСГ: http://'+HOST+':'+PORT);
   console.log('база: '+(db||'НЕ ЗАДАНА — укажите DATABASE_URL в .env.local'));
 });

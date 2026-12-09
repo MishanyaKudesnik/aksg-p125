@@ -32,6 +32,7 @@ module.exports=handler(async(req,res)=>{
     note:'Пароли и содержимое файлов в копию не входят. Файлы перечислены с хешами SHA-256 для сверки.',
     rev:state.rev,
     sections:state.sections,works:state.works,evidence:state.evidence,
+    sourceSchedule:state.sourceSchedule,
     history:history.rows,audit:audit.rows,devices:devices.rows,users:users.rows,
     batches:batches.rows,reports:reports.rows,files:files.rows
   };

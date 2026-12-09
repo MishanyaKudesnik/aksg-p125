@@ -18,6 +18,10 @@ module.exports=handler(async(req,res)=>{
   const cur=await db.readState();
   if(b.rev!==cur.rev)return send(res,409,{error:'Данные изменились на сервере',rev:cur.rev,state:cur});
   const rev=await db.writeState(E.normalize(b),u.login);
+  if(rev===null){
+    const state=await db.readState();
+    return send(res,409,{error:'Данные изменились на сервере',rev:state.rev,state});
+  }
   db.audit(u.login,u.role,'сохранение графика',{works:b.works.length});
   return send(res,200,{rev});
 });

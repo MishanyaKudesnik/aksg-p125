@@ -1,17 +1,17 @@
-/* Разбор настоящего графика заказчика. Файл-образец: fixtures/grafik-zakazchika.xlsx */
+/* Импорт двух форматов графика на учебных XLSX из docs/demo. */
 const {test}=require('node:test');
 const assert=require('node:assert');
 const fs=require('node:fs'),path=require('node:path');
 const XLSX=require('./public/xlsx.full.min.js');
 const P=require('./public/import-schedule.js');
 
-const grid=(()=>{
-  const buf=fs.readFileSync(path.join(__dirname,'fixtures','grafik-zakazchika.xlsx'));
-  const wb=XLSX.read(buf,{type:'buffer'});
-  return XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{header:1,raw:true,blankrows:true});
-})();
-const parsed=P.parseSchedule(grid);
-const byName=n=>parsed.works.find(w=>w.name.startsWith(n));
+function readDemo(filename){
+  const buf=fs.readFileSync(path.join(__dirname,'docs','demo',filename));
+  const book=XLSX.read(buf,{type:'buffer'});
+  return P.parseSchedule(XLSX.utils.sheet_to_json(book.Sheets[book.SheetNames[0]],
+    {header:1,raw:true,blankrows:true}));
+}
+const weekly=readDemo('grafik-nedeli.xlsx');
 
 test('клетка «факт/план» и запятая как разделитель',()=>{
   assert.deepEqual(P.cell('200/400'),{fact:200,plan:400,raw:'200/400'});
@@ -27,48 +27,32 @@ test('пикетаж вытаскивается из названия работ
   assert.equal(P.pickets('Балластировка пути'),null);
 });
 
-test('шапка согласования не мешает: заголовки и год найдены',()=>{
-  assert.ok(parsed.ok,parsed.error||'');
-  assert.equal(parsed.year,2023);
-  assert.ok(parsed.meta.headerRow>=9,'строка заголовков найдена ниже шапки');
-  assert.ok(parsed.meta.weeks>=20,'недельная сетка распознана, недель: '+parsed.meta.weeks);
+test('недельная книга: шапка, разделы, сроки и проценты выполнения',()=>{
+  assert.equal(weekly.ok,true);
+  assert.equal(weekly.year,2026);
+  assert.equal(weekly.meta.headerRow,3);
+  assert.equal(weekly.meta.grid,'недели');
+  assert.equal(weekly.meta.weeks,8);
+  assert.equal(weekly.sections.length,2);
+  assert.equal(weekly.works.length,4);
+  assert.ok(weekly.works.every(w=>weekly.sections.some(section=>w.section===section.id)));
+  const ballast=weekly.works[1];
+  assert.match(ballast.name,/^Отсыпка балласта/);
+  assert.equal(ballast.planStart,'2026-11-15');
+  assert.equal(ballast.planEnd,'2026-11-28');
+  assert.equal(ballast.progress,40);
+  assert.equal(ballast.status,'work');
+  assert.equal(ballast.pkTo,12);
+  assert.match(ballast.note,/200 м³.*факт 80/);
+  assert.equal(weekly.works[0].status,'done');
 });
 
-test('разделы графика становятся участками',()=>{
-  assert.equal(parsed.sections.length,6);
-  assert.ok(parsed.sections[0].name.startsWith('Верхнее строение'));
-  assert.ok(parsed.sections.some(s=>s.name.includes('энергетического хозяйства')));
-  assert.ok(parsed.works.every(w=>parsed.sections.some(s=>s.id===w.section)),'каждая работа в разделе');
-});
-
-test('работы, сроки из недельной сетки и процент из объёмов',()=>{
-  assert.equal(parsed.works.length,34);
-  assert.ok(parsed.meta.dated>=30,'со сроками: '+parsed.meta.dated);
-  assert.equal(parsed.meta.period.from,'2023-01-08');
-  assert.equal(parsed.meta.period.to,'2023-06-30');
-  const grunt=byName('Разработка грунта');
-  assert.equal(grunt.planStart,'2023-03-01','первая неделя с данными — март');
-  assert.equal(grunt.planEnd,'2023-06-14');
-  assert.equal(grunt.progress,28,'1240 из 4459.43');
-  assert.equal(grunt.status,'work');
-  const svetofor=byName('Установка светофоров');
-  assert.equal(svetofor.progress,100);
-  assert.equal(svetofor.status,'done');
-});
-
-test('единицы, объём и факт попадают в примечание работы',()=>{
-  const kabel=byName('Прокладка кабелей СЦБ');
-  assert.match(kabel.note,/54\.54 км/);
-  assert.match(kabel.note,/факт 28/);
-  assert.match(kabel.note,/Устройства СЦБ/,'подзаголовок сохранён');
-});
-
-test('нестыковки заказчика попадают в предупреждения, а не в тихую ошибку',()=>{
-  assert.ok(parsed.warnings.length,'предупреждения есть');
-  assert.ok(parsed.warnings.some(w=>w.includes('Монтаж муфт')&&w.includes('100')),
-    'выполнено больше проектного объёма — отмечено');
-  assert.ok(parsed.warnings.some(w=>w.includes('нет недель')),'работы без сроков отмечены');
-  assert.equal(byName('Монтаж муфт').progress,100,'процент всё равно в пределах нормы');
+test('недельная книга: пустой срок виден в предупреждении и остаётся пустым',()=>{
+  assert.equal(weekly.meta.dated,3);
+  assert.equal(weekly.works[3].planStart,'');
+  assert.equal(weekly.works[3].planEnd,'');
+  assert.equal(weekly.warnings.length,1);
+  assert.match(weekly.warnings[0],/Проверка автоматики.*срок не определён/);
 });
 
 test('пустой и посторонний лист не притворяются графиком',()=>{
@@ -274,4 +258,223 @@ test('сводка профиля: диапазон, насыпи, выемки,
 test('пустая ведомость не ломает сводку', ()=>{
   assert.equal(E.profileSummary([]).points,0);
   assert.equal(E.profileRows(null).length,0);
+});
+
+/* Декадный шаблон: по три периода в месяце, денежные подстроки и ресурсы. */
+const decade=readDemo('grafik-dekady.xlsx');
+
+test('декадная книга: сроки, этапы, главы и шаги',()=>{
+  assert.equal(decade.ok,true);
+  assert.equal(decade.meta.grid,'декады');
+  assert.equal(decade.meta.decades,6);
+  assert.equal(decade.meta.weeks,0);
+  assert.equal(decade.meta.factDate,'2026-10-31');
+  assert.equal(decade.meta.dated,3);
+  assert.equal(decade.sections.length,3);
+  assert.equal(decade.works.length,4);
+  assert.ok(decade.works.every(w=>decade.sections.some(section=>w.section===section.id)));
+  assert.equal(decade.meta.stages.length,2);
+  assert.equal(decade.meta.chapters.length,2);
+  const [earth,ballast,cable,check]=decade.works;
+  assert.equal(earth.stage,'1 этап строительства');
+  assert.equal(earth.chapter,'Глава 1. Подготовка пути');
+  assert.equal(earth.contractor,'Бригада А');
+  assert.equal(earth.duration,'20 дн.');
+  assert.equal(earth.progress,50);
+  assert.equal(earth.steps[0].name,'Подготовка основания');
+  assert.equal(earth.needsWindow,false);
+  assert.equal(ballast.planStart,'2026-11-21');
+  assert.equal(ballast.planEnd,'2026-12-10');
+  assert.equal(cable.planEnd,'2026-12-31');
+  assert.equal(check.planStart,'');
+  assert.match(decade.warnings[0],/Проверка автоматики.*срок не определён/);
+});
+
+test('декадная книга: суммы по работам, договору и периодам',()=>{
+  assert.deepEqual(decade.totals,{contract:5,done:1.6,rest:3.4,plan:3.4});
+  const [earth]=decade.works;
+  assert.equal(earth.cost,2.4);
+  assert.equal(earth.costDone,1.2);
+  assert.equal(earth.equipmentCost,null);
+  assert.deepEqual(earth.costByPeriod.map(p=>p.volume),[0.6,0.6]);
+  const source=E.scheduleSourceFromImport(decade,'grafik-dekady.xlsx');
+  assert.equal(source.planFromTotal,true);
+  assert.deepEqual(source.plan.map(p=>p.n),[0.6,0.6,0.8,0.8,0.4,0.2]);
+  assert.equal(source.totals.contract,5);
+});
+
+test('декадная книга: ресурсы для работ и сводки',()=>{
+  assert.deepEqual(decade.works[0].periods[0],{
+    from:'2026-11-01',to:'2026-11-10',volume:60,plan:null,people:4,machines:2
+  });
+  assert.equal(decade.works[1].peoplePeak,6);
+  assert.equal(decade.works[1].machinesPeak,2);
+  assert.deepEqual(decade.demand.people.map(p=>p.n),[4,5,6,6,3,2]);
+  assert.deepEqual(decade.demand.machines.map(p=>p.n),[2,2,2,2,1,1]);
+  assert.equal(decade.demand.byKind[0].kind,'Экскаватор');
+});
+
+test('деньги показываются одинаково во всём интерфейсе',()=>{
+  const nb=' ';
+  assert.equal(E.money(123.456),'123,46'+nb+'млн'+nb+'₽','в миллионах всегда два знака — суммы в столбце выравниваются');
+  assert.equal(E.money(4.687),'4,69'+nb+'млн'+nb+'₽','единицы миллионов — два знака');
+  assert.equal(E.money(0.6321),'632'+nb+'100'+nb+'₽','меньше миллиона — в рублях, разряды неразрывны');
+  assert.equal(E.money(0),'0'+nb+'₽');
+  assert.equal(E.money(-30.759141),'−'+'30,76'+nb+'млн'+nb+'₽','минус настоящий, а не дефис');
+  assert.equal(E.money(null),'—');
+  assert.equal(E.money('нет'),'—','мусор не превращается в ноль рублей');
+  assert.equal(E.money('12,5'),'12,50'+nb+'млн'+nb+'₽','запятая как разделитель читается');
+});
+
+test('поля графика заказчика переживают нормализацию, а лишнее отсекается',()=>{
+  const st={sections:[{id:'S1',name:'Участок',from:0,to:10}],evidence:[],
+    works:[{id:'W1',name:'Работа',section:'S1',progress:10,
+      unit:'м3',volume:'2570',fact:600,cost:4.687,costRest:3.5,
+      stage:'1 Этап',chapter:'Глава 2',contractor:'ООО',duration:'21 дн.',needsWindow:true,
+      periods:[{from:'2025-04-01',to:'2025-04-10',volume:570,people:6,machines:2},{to:'без начала'}],
+      steps:[{name:'Фундамент',unit:'м3',volume:73.91},{name:''}],
+      мусор:'не должен доехать'}]};
+  const w=E.normalize(st).works[0];
+  assert.equal(w.unit,'м3');
+  assert.equal(w.volume,2570,'строка с числом приводится к числу');
+  assert.ok(Math.abs(w.cost-4.687)<1e-9);
+  assert.equal(w.chapter,'Глава 2');
+  assert.equal(w.needsWindow,true);
+  assert.equal(w.periods.length,1,'период без даты начала отброшен');
+  assert.equal(w.periods[0].people,6);
+  assert.equal(w.steps.length,1,'шаг без названия отброшен');
+  assert.equal(w.мусор,undefined,'посторонние поля в состояние не попадают');
+});
+
+test('работа, заведённая руками, новых полей не получает',()=>{
+  const st={sections:[{id:'S1',name:'У',from:0,to:1}],evidence:[],
+    works:[{id:'W1',name:'Руками',section:'S1',progress:0}]};
+  const w=E.normalize(st).works[0];
+  for(const k of ['unit','volume','cost','periods','steps','stage','chapter','needsWindow'])
+    assert.equal(w[k],undefined,'поле '+k+' не выдумывается');
+});
+
+test('итог по группе считается в деньгах, а не средним по работам',()=>{
+  /* дешёвая работа закрыта, дорогая не начата: простое среднее дало бы 50 % готовности */
+  const t=E.totalsOf([{progress:100,cost:1},{progress:0,cost:9}]);
+  assert.equal(t.progress,10,'готовность по освоенным деньгам');
+  assert.equal(t.count,2);
+  assert.equal(t.done,1);
+  assert.equal(t.cost,10);
+  assert.equal(t.costRest,9);
+});
+
+test('без стоимости итог остаётся средним по работам',()=>{
+  const t=E.totalsOf([{progress:100},{progress:0}]);
+  assert.equal(t.progress,50);
+  assert.equal(t.cost,null,'пустая колонка денег, а не ноль рублей');
+});
+
+test('освоенное берётся из графика, если оно там есть',()=>{
+  const t=E.totalsOf([{progress:50,cost:10,costDone:7}]);
+  assert.equal(t.costDone,7,'цифра заказчика важнее пересчёта по проценту');
+  assert.equal(t.progress,70);
+});
+
+test('график группируется по смете, а без сметы — по участкам',()=>{
+  const ws=[{id:'W1',stage:'1 Этап',chapter:'Глава 1',progress:100,cost:1},
+            {id:'W2',stage:'1 Этап',chapter:'Глава 2',progress:0,cost:9,peoplePeak:6},
+            {id:'W3',stage:'2 Этап',chapter:'Глава 2',progress:50,cost:2}];
+  const g=E.grouped(ws,[]);
+  assert.equal(g.levels,2,'этап и глава — два уровня');
+  assert.equal(g.groups.length,2);
+  assert.equal(g.groups[0].title,'1 Этап');
+  assert.equal(g.groups[0].children.length,2,'внутри этапа две главы');
+  assert.equal(g.groups[0].totals.progress,10);
+  assert.equal(g.groups[0].totals.people,6,'пик людей по группе');
+
+  const plain=E.grouped([{id:'A',section:'S1',progress:40},{id:'B',section:'S1',progress:60}],
+    [{id:'S1',name:'Участок 1'}]);
+  assert.equal(plain.levels,1,'без сметы остаётся привычная группировка по участку');
+  assert.equal(plain.groups[0].children[0].title,'Участок 1');
+  assert.equal(plain.groups[0].totals.progress,50);
+});
+
+test('пустой график не ломает группировку',()=>{
+  const g=E.grouped([],[]);
+  assert.equal(g.groups.length,0);
+  assert.equal(E.totalsOf([]).progress,0);
+});
+
+/* ===== Деньги месяца: приёмка у заказчика месячная, и отставание измеряется рублями ===== */
+const apr=Date.UTC(2025,3,15);
+const workApr=()=>({id:'W1',cost:10,progress:50,planStart:'2025-04-01',planEnd:'2025-04-30',
+  periods:[{from:'2025-04-01',to:'2025-04-10',volume:300},{from:'2025-04-11',to:'2025-04-20',volume:700}],
+  history:[{d:'2025-03-20',p:20},{d:'2025-04-12',p:50}]});
+
+test('деньги работы раскладываются по декадам, а не ровным слоем по дням',()=>{
+  const w=workApr();
+  assert.equal(E.costOn(w,Date.UTC(2025,3,1),Date.UTC(2025,3,30)),10,'весь апрель — вся стоимость');
+  assert.equal(E.costOn(w,Date.UTC(2025,3,1),Date.UTC(2025,3,10)),3,'в первой декаде 30 % объёма');
+  assert.equal(E.costOn(w,Date.UTC(2025,3,11),Date.UTC(2025,3,20)),7,'во второй — 70 %');
+  assert.equal(E.costOn(w,Date.UTC(2025,4,1),Date.UTC(2025,4,31)),0,'в мае работы нет');
+});
+
+test('без декад деньги раскладываются ровно по дням планового срока',()=>{
+  const w={id:'W',cost:30,planStart:'2025-04-01',planEnd:'2025-04-30'};
+  assert.equal(Math.round(E.costOn(w,Date.UTC(2025,3,1),Date.UTC(2025,3,10))),10,'треть месяца — треть денег');
+});
+
+test('за месяц засчитывается только прирост процента, а не всё выполнение',()=>{
+  const m=E.monthMoney([workApr()],{now:apr,evidence:[]});
+  assert.equal(m.plan,10,'по графику в апреле 10 млн');
+  assert.equal(m.fact,3,'процент вырос с 20 до 50 — это 3 млн, а не 5');
+  assert.equal(m.gap,-7,'недовыполнение месяца в рублях — повод для претензии');
+  assert.equal(m.contract,10);
+  assert.equal(m.done,5,'освоено всего по договору');
+  assert.equal(m.rest,5);
+});
+
+test('в КС-2 уходит только подтверждённое',()=>{
+  const w=workApr();
+  const no=E.monthMoney([w],{now:apr,evidence:[]});
+  assert.equal(no.noProof,1);
+  assert.equal(no.noProofCost,3,'без акта или фото эти деньги в КС-2 не попадут');
+  assert.equal(no.readyCost,0);
+  const yes=E.monthMoney([w],{now:apr,evidence:[{id:'E1',work:'W1',type:'Акт'}]});
+  assert.equal(yes.readyCost,3);
+  assert.equal(yes.noProofCost,0);
+});
+
+test('работы без стоимости в денежный расчёт не лезут',()=>{
+  const m=E.monthMoney([{id:'A',progress:50,planStart:'2025-04-01',planEnd:'2025-04-30'}],{now:apr});
+  assert.equal(m.works,0);
+  assert.equal(m.contract,0);
+  assert.equal(m.plan,0);
+});
+
+test('исходное освоение и записи после отчётной даты не выдаются за факт месяца',()=>{
+  const w={...workApr(),costDone:2,costByPeriod:[{from:'2025-04-01',to:'2025-04-10',volume:1.75}],
+    history:[{d:'2025-04-03',p:20},{d:'2025-04-26',p:50}]};
+  const earlier=E.monthMoney([w],{now:apr});
+  assert.equal(earlier.plan,1.75);
+  assert.equal(earlier.factObserved,false);
+  const later=E.monthMoney([w],{now:Date.UTC(2025,3,28),evidence:[{work:w.id,date:'2025-03-30'}]});
+  assert.equal(later.fact,3);
+  assert.equal(later.readyCost,0);
+});
+
+test('потребность в людях и технике берётся из декад ближайших дней',()=>{
+  const w={id:'W1',periods:[{from:'2025-04-01',to:'2025-04-10',people:6,machines:2},
+                            {from:'2025-04-21',to:'2025-04-30',people:25,machines:16}]};
+  const near=E.resourceNeed([w],{now:Date.UTC(2025,3,5),days:7});
+  assert.equal(near.people,6,'на этой неделе нужно шесть человек');
+  assert.equal(near.machines,2);
+  const later=E.resourceNeed([w],{now:Date.UTC(2025,3,25),days:7});
+  assert.equal(later.people,25,'в третьей декаде пик');
+  assert.equal(E.resourceNeed([w],{now:Date.UTC(2025,5,1),days:7}).people,0,'в июне работ нет');
+});
+
+test('технологические окна показываются только по незакрытым работам ближайших дней',()=>{
+  const ws=[{id:'A',needsWindow:true,progress:0,planStart:'2025-04-01',planEnd:'2025-04-10'},
+            {id:'B',needsWindow:true,progress:100,planStart:'2025-04-01',planEnd:'2025-04-10'},
+            {id:'C',needsWindow:false,progress:0,planStart:'2025-04-01',planEnd:'2025-04-10'},
+            {id:'D',needsWindow:true,progress:0,planStart:'2025-09-01',planEnd:'2025-09-10'}];
+  const soon=E.windowsSoon(ws,{now:Date.UTC(2025,3,3),days:7});
+  assert.deepEqual(soon.map(w=>w.id),['A'],'закрытая, беззаконная и далёкая не считаются');
 });

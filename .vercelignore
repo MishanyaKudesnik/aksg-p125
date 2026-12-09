@@ -1,0 +1,8 @@
+.local/
+.env*
+fixtures/
+*.test.js
+*.md
+*.docx
+start-local.sh
+docs/

@@ -51,6 +51,224 @@ function newWork(id,name,section,pkFrom,pkTo,planStart,planEnd,progress,status,s
     progress:clamp(+progress||0,0,100),status:status||'plan',source:source||'manual',
     dep:cap(dep,LIMIT.dep),note:cap(note,LIMIT.note),history:[]};
 }
+/* данные из графика заказчика поверх базовой работы: основной измеритель, договорные
+   деньги, место в смете, потребность в людях и технике по периодам и состав работы.
+   Всё необязательное: работа, заведённая руками, этих полей просто не имеет. */
+const fin=v=>{const x=typeof v==='string'?parseFloat(v.replace(',','.')):v;
+  return typeof x==='number'&&isFinite(x)?x:null};
+const period=p=>({from:cap(p.from,10),to:cap(p.to,10),volume:fin(p.volume),plan:fin(p.plan),
+  people:fin(p.people),machines:fin(p.machines)});
+function fromSchedule(w,x){
+  if(x.unit)w.unit=cap(x.unit,24);
+  for(const k of ['volume','fact','cost','costDone','costRest','costPlan']){
+    const v=fin(x[k]);if(v!=null)w[k]=v;
+  }
+  if(x.stage)w.stage=cap(x.stage,120);
+  if(x.chapter)w.chapter=cap(x.chapter,200);
+  if(x.contractor)w.contractor=cap(x.contractor,160);
+  if(x.duration)w.duration=cap(x.duration,40);
+  if(x.needsWindow===true)w.needsWindow=true;
+  if(Array.isArray(x.periods)&&x.periods.length)
+    w.periods=x.periods.filter(p=>p&&p.from).slice(0,96).map(period);
+  if(Array.isArray(x.costByPeriod)&&x.costByPeriod.length)
+    w.costByPeriod=x.costByPeriod.filter(p=>p&&p.from).slice(0,96).map(period);
+  if(Array.isArray(x.steps)&&x.steps.length)
+    w.steps=x.steps.filter(s=>s&&s.name).slice(0,96).map(s=>({
+      name:cap(s.name,LIMIT.name),unit:cap(s.unit,24),volume:fin(s.volume),
+      duration:cap(s.duration,40),
+      periods:Array.isArray(s.periods)?s.periods.filter(p=>p&&p.from).slice(0,96).map(period):[]}));
+  return w;
+}
+function sourceSchedule(input){
+  if(!input?.name)return null;
+  const date=value=>typeof value==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(value)&&Number.isFinite(ts(value));
+  const series=values=>Array.isArray(values)?values.slice(0,96)
+    .filter(p=>p&&date(p.from)&&date(p.to)&&p.from<=p.to&&fin(p.n)!=null)
+    .map(p=>({from:p.from,to:p.to,n:fin(p.n)})):[];
+  const demand=input.demand||{};
+  const totals={};
+  for(const field of ['contract','done','rest','plan','contingency'])
+    totals[field]=fin(input.totals?.[field]);
+  return{
+    name:cap(input.name,200),factDate:date(input.factDate)?input.factDate:null,totals,
+    plan:series(input.plan),planFromTotal:input.planFromTotal===true,
+    demand:{people:series(demand.people),machines:series(demand.machines),
+      byKind:Array.isArray(demand.byKind)?demand.byKind.slice(0,60).filter(row=>row?.kind)
+        .map(row=>({kind:cap(row.kind,100),periods:series(row.periods)})):[]}
+  };
+}
+function scheduleSourceFromImport(parsed,name){
+  if(parsed.meta?.grid!=='декады')return null;
+  const totals=parsed.totalPeriods?.filter(p=>p.plan!=null||p.volume!=null)||[];
+  if(totals.length)return sourceSchedule({name,factDate:parsed.meta.factDate,totals:parsed.totals,
+    plan:totals.map(p=>({from:p.from,to:p.to,n:p.plan??p.volume})),planFromTotal:true,demand:parsed.demand});
+  const byDecade=new Map();
+  for(const work of parsed.works)for(const p of work.costByPeriod||[]){
+    const amount=p.plan??p.volume;
+    if(amount==null)continue;
+    if(!byDecade.has(p.from))byDecade.set(p.from,{from:p.from,to:p.to,n:0});
+    byDecade.get(p.from).n+=amount;
+  }
+  return sourceSchedule({name,factDate:parsed.meta.factDate,totals:parsed.totals,
+    plan:[...byDecade.values()].sort((a,b)=>a.from.localeCompare(b.from)),demand:parsed.demand});
+}
+/* Деньги по всему интерфейсу показываем одинаково. На входе — миллионы рублей,
+   как их пишет заказчик в графике. Крупное читается в миллионах, мелкое — в рублях,
+   разряды разделяет неразрывный пробел, чтобы сумма не переносилась по строкам. */
+const NBSP='\u00a0';
+function money(mln){
+  const v=typeof mln==='string'?parseFloat(mln.replace(',','.')):mln;
+  if(v==null||!isFinite(v))return '—';
+  const sign=v<0?'\u2212':'';            /* настоящий минус, а не дефис */
+  const a=Math.abs(v);
+  if(a<1)return sign+String(Math.round(a*1e6)).replace(/\B(?=(\d{3})+(?!\d))/g,NBSP)+NBSP+'\u20bd';
+  return sign+a.toFixed(2).replace('.',',')+NBSP+'млн'+NBSP+'\u20bd';
+}
+/* Группировка графика для таблицы: «этап → глава сметы», а если их нет — по участкам.
+   Итог по группе считаем в деньгах, когда стоимость известна: средний процент по работам
+   завышает готовность, если дешёвая работа закрыта, а дорогая не начата. */
+function peakResource(work,key){
+  const values=(work.periods||[]).map(p=>fin(p[key])).filter(value=>value!=null);
+  return values.length?Math.max(...values):fin(work[key+'Peak']);
+}
+function totalsOf(works){
+  const cost=works.reduce((a,w)=>a+(+w.cost||0),0);
+  const costDone=works.reduce((a,w)=>a+(w.costDone!=null?+w.costDone:(+w.cost||0)*(+w.progress||0)/100),0);
+  const progress=cost>0?Math.round(costDone/cost*100)
+    :works.length?Math.round(works.reduce((a,w)=>a+(+w.progress||0),0)/works.length):0;
+  return{count:works.length,done:works.filter(w=>(+w.progress||0)>=100).length,
+    cost:cost||null,costDone:cost?costDone:null,costRest:cost?cost-costDone:null,progress,
+    people:Math.max(0,...works.map(w=>peakResource(w,'people')??0)),
+    machines:Math.max(0,...works.map(w=>peakResource(w,'machines')??0)),
+    windows:works.filter(w=>w.needsWindow).length};
+}
+function grouped(works,sections){
+  const list=works||[];
+  const bySmeta=list.some(w=>w.stage||w.chapter);
+  const key=w=>bySmeta?(w.stage||'Без этапа'):'';
+  const sub=w=>bySmeta?(w.chapter||'Без главы')
+    :((sections||[]).find(s=>s.id===w.section)||{}).name||w.section||'Без участка';
+  const out=[],seen=new Map();
+  for(const w of list){
+    const k=key(w);
+    let g=seen.get(k);
+    if(!g){g={title:k,works:[],children:[],seenSub:new Map()};seen.set(k,g);out.push(g)}
+    g.works.push(w);
+    const sk=sub(w);
+    let c=g.seenSub.get(sk);
+    if(!c){c={title:sk,works:[]};g.seenSub.set(sk,c);g.children.push(c)}
+    c.works.push(w);
+  }
+  for(const g of out){
+    delete g.seenSub;
+    g.totals=totalsOf(g.works);
+    for(const c of g.children)c.totals=totalsOf(c.works);
+  }
+  return{levels:bySmeta?2:1,groups:out};
+}
+/* ---------- деньги месяца ----------
+   Заказчик живёт месячной приёмкой: подрядчик подаёт накопительную ведомость, инспектор
+   подписывает КС-2, подтверждённое уходит в сводную КС-3 и дальше на оплату. В договоре
+   стоит денежный эквивалент выполнения за месяц, поэтому отставание — это не проценты,
+   а сумма возможной претензии. Отсюда все расчёты ниже. */
+const monthStart=t=>{const d=new Date(t);return Date.UTC(d.getUTCFullYear(),d.getUTCMonth(),1)};
+const monthEnd=t=>{const d=new Date(t);return Date.UTC(d.getUTCFullYear(),d.getUTCMonth()+1,1)-DAY};
+const overlap=(a1,a2,b1,b2)=>Math.max(0,Math.min(a2,b2)-Math.max(a1,b1)+DAY);
+
+/* сколько денег работы приходится на отрезок: по декадным объёмам, если они есть,
+   иначе ровно по дням планового срока */
+function costOn(w,from,to){
+  if(w.costByPeriod?.length){
+    return w.costByPeriod.reduce((sum,p)=>{
+      const start=ts(p.from),end=ts(p.to||p.from),amount=fin(p.plan)??fin(p.volume);
+      if(!Number.isFinite(start)||!Number.isFinite(end)||end<start||amount==null)return sum;
+      return sum+amount*overlap(start,end,from,to)/(end-start+DAY);
+    },0);
+  }
+  if(w.costPlan!=null&&+w.costPlan===0)return 0;
+  const cost=+(w.costPlan??w.cost)||0;
+  if(!cost)return 0;
+  const ps=(w.periods||[]).filter(p=>p&&p.from);
+  if(ps.length){
+    const vol=p=>Math.abs(+p.volume||0);
+    const total=ps.reduce((a,p)=>a+vol(p),0);
+    if(total>0){
+      let hit=0;
+      for(const p of ps){
+        const a=ts(p.from),b=ts(p.to||p.from);
+        if(isNaN(a)||isNaN(b))continue;
+        const share=overlap(a,b,from,to)/(b-a+DAY);
+        hit+=vol(p)*Math.min(1,Math.max(0,share));
+      }
+      return cost*hit/total;
+    }
+  }
+  const a=planStartTs(w),b=planEndTs(w);
+  if(isNaN(a)||isNaN(b)||b<a)return 0;
+  return cost*overlap(a,b,from,to)/(b-a+DAY);
+}
+/* процент работы на дату по её хронологии: ближайшая запись не позже даты */
+function progressAt(w,t){
+  const h=(w.history||[]).filter(x=>x&&x.d&&ts(x.d)<=t).sort((a,b)=>ts(a.d)-ts(b.d));
+  return h.length?+h[h.length-1].p||0:0;
+}
+function monthMoney(works,opts){
+  opts=opts||{};
+  const now=opts.now==null?today():opts.now;
+  const ev=opts.evidence||[];
+  const list=(works||[]).filter(w=>w.cost!=null);
+  const from=monthStart(now),to=monthEnd(now);
+  const money=w=>+w.cost||0;
+  const doneOf=w=>w.costDone!=null?+w.costDone:money(w)*(+w.progress||0)/100;
+  const contract=list.reduce((a,w)=>a+money(w),0);
+  const done=list.reduce((a,w)=>a+doneOf(w),0);
+  const asOf=Math.min(now,to);
+  let plan=0,fact=0,factObserved=false,ready=0,readyCost=0,noProof=0,noProofCost=0;
+  for(const w of list){
+    plan+=costOn(w,from,to);
+    const history=(w.history||[]).filter(h=>h&&Number.isFinite(ts(h.d))).sort((a,b)=>ts(a.d)-ts(b.d));
+    const recorded=history.some((h,i)=>ts(h.d)>=from&&ts(h.d)<=asOf&&(i>0||w.costDone==null));
+    if(!recorded)continue;
+    factObserved=true;
+    const baseline=w.costDone!=null&&ts(history[0]?.d)>=from
+      ?+history[0].p||0:progressAt(w,from-DAY);
+    const grew=Math.max(0,progressAt(w,asOf)-baseline);
+    const got=money(w)*grew/100;
+    fact+=got;
+    if(!got)continue;
+    if(ev.some(e=>e.work===w.id&&(!e.date||(ts(e.date)>=from&&ts(e.date)<=asOf)))){ready++;readyCost+=got}
+    else{noProof++;noProofCost+=got}
+  }
+  return{contract,done,rest:contract-done,plan,fact,factObserved,gap:fact-plan,
+    ready,readyCost,noProof,noProofCost,
+    from:iso(from),to:iso(to),works:list.length};
+}
+/* потребность в людях и технике на ближайшие дни — по декадным клеткам графика */
+function resourceNeed(works,opts){
+  opts=opts||{};
+  const now=opts.now==null?today():opts.now;
+  const to=now+(opts.days==null?7:opts.days)*DAY;
+  let people=0,machines=0;
+  const who=[];
+  for(const w of works||[])for(const p of (w.periods||[])){
+    const a=ts(p.from),b=ts(p.to||p.from);
+    if(isNaN(a)||isNaN(b)||!overlap(a,b,now,to))continue;
+    people=Math.max(people,+p.people||0);
+    machines=Math.max(machines,+p.machines||0);
+    if((+p.people||0)||(+p.machines||0))who.push(w);
+  }
+  return{people,machines,works:[...new Set(who)]};
+}
+/* работы, которым на ближайшие дни нужно технологическое «окно» */
+function windowsSoon(works,opts){
+  opts=opts||{};
+  const now=opts.now==null?today():opts.now;
+  const to=now+(opts.days==null?7:opts.days)*DAY;
+  return (works||[]).filter(w=>w.needsWindow&&(+w.progress||0)<100).filter(w=>{
+    const a=planStartTs(w),b=planEndTs(w);
+    return !isNaN(a)&&!isNaN(b)&&overlap(a,b,now,to)>0;
+  });
+}
 const depIds=w=>String(w&&w.dep||'').split(/[,;\s]+/).filter(Boolean);
 /* плановая длительность, не меньше суток; перевёрнутые даты не ломают расчёт */
 const duration=w=>{const a=ts(w.planStart),b=ts(w.planEnd);
@@ -129,14 +347,15 @@ function schedule(works,now){
     }
     if(isNaN(start))start=now;
     if(isNaN(end))end=Math.max(now,isNaN(b)?now:b);
-    res[w.id]={start,end,shiftDays:Math.max(0,days(end-b)),capped,blockers,
+    res[w.id]={start,end,shiftDays:Number.isFinite(b)?Math.max(0,days(end-b)):0,capped,blockers,
                startDate:iso(start),endDate:iso(end)};
   }
   /* работы из циклов могли не попасть в обход — считаем их по плану */
   for(const w of works)if(!res[w.id]){
-    const b=planEndTs(w);
-    res[w.id]={start:planStartTs(w),end:b,shiftDays:0,capped:false,blockers:depIds(w),
-               startDate:iso(planStartTs(w)),endDate:iso(b),cycle:true};
+    const planned=planEndTs(w),a=planStartTs(w);
+    const start=Number.isFinite(a)?a:now,end=Number.isFinite(planned)?planned:now;
+    res[w.id]={start,end,shiftDays:0,capped:false,blockers:depIds(w),
+               startDate:iso(start),endDate:iso(end),cycle:true};
   }
   return{forecast:res,cycles};
 }
@@ -149,7 +368,8 @@ function assess(w,opts){
   const f=sch.forecast[w.id]||{end:planEndTs(w),shiftDays:0,blockers:[],capped:false};
   const a=planStartTs(w),b=planEndTs(w);
   const done=w.status==='done'||w.progress>=100;
-  const expected=done?100:(now<=a?0:now>=b?100:Math.round((now-a)/(b-a)*100));
+  const dated=Number.isFinite(a)&&Number.isFinite(b);
+  const expected=done?100:!dated||now<=a?0:now>=b?100:Math.round((now-a)/(b-a)*100);
   const deviation=done?0:Math.max(0,expected-w.progress);
   const overdue=!done&&now>b;
   const delayDays=done?0:Math.max(f.shiftDays,overdue?days(now-b):0);
@@ -441,6 +661,7 @@ function normalize(state){
     if(x.updatedAt)w.updatedAt=x.updatedAt;
     if(x.planReason)w.planReason=cap(x.planReason,300);
     if(x.updatedBy)w.updatedBy=x.updatedBy;
+    fromSchedule(w,x);
     if(w.progress>=100)w.status='done';
     if(!s.sections.some(sec=>sec.id===w.section))w.section=(s.sections[0]||{}).id||w.section;
     return w;
@@ -456,6 +677,7 @@ function normalize(state){
       if(e.fileArchived){o.fileArchived=cap(e.fileArchived,20);o.fileArchiveRef=cap(e.fileArchiveRef,200)}}
     return o;
   });
+  if(Object.hasOwn(s,'sourceSchedule'))s.sourceSchedule=sourceSchedule(s.sourceSchedule);
   return s;
 }
 
@@ -464,5 +686,6 @@ return{DAY,POSTPONE,STATUS,SRC,LIMIT,PK_M,pkFmt,pkLabel,pkRange,pkParse,
   profileRows,working,slope,profileSummary,
   cap,ts,iso,today,days,clamp,newWork,depIds,duration,firstFactTs,
   planStartTs,planEndTs,orderWorks,schedule,assess,summary,setProgress,
-  importRows,normalize,toDate,toNum,toStatus,pick};
+  importRows,normalize,fromSchedule,scheduleSourceFromImport,money,grouped,totalsOf,peakResource,monthMoney,resourceNeed,windowsSoon,
+  costOn,progressAt,toDate,toNum,toStatus,pick};
 });

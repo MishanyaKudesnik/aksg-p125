@@ -1,7 +1,7 @@
 /* Офлайн-оболочка: страница открывается без связи, данные берутся из устройства.
    Пока связь есть — всегда берём свежие файлы с сервера, кеш остаётся запасным вариантом.
    Иначе после обновления сайта в браузере продолжала бы жить старая версия. */
-const CACHE='aksg-shell-v18';
+const CACHE='aksg-shell-v22';
 const SHELL=['/','/index.html','/styles.css','/app.js','/engine.js','/manifest.webmanifest','/icon.svg','/import-schedule.js',
   '/xlsx.full.min.js'];   /* нужен, чтобы Excel собирался и без связи */
 
